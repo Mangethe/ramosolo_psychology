@@ -52,6 +52,9 @@ def settings():
             raise RuntimeError('Production database connections require sslmode=verify-full.')
     return dict(SECRET_KEY=secret or secrets.token_hex(32),
         PUBLIC_INSTITUTION_ID=public_institution_id,
+        PATIENT_INTAKE_ENABLED=os.getenv('PATIENT_INTAKE_ENABLED', '0') == '1',
+        CLINICAL_INTEGRITY_ENABLED=os.getenv('CLINICAL_INTEGRITY_ENABLED', '0') == '1',
+        OWNED_FOLLOWUP_ENABLED=os.getenv('OWNED_FOLLOWUP_ENABLED', '0') == '1',
         BOOKING_TERMS=approved_booking_terms(os.getenv('BOOKING_TERMS_JSON'), public_institution_id,
                                             os.getenv('BOOKING_TERMS_APPROVED_SHA256')),
         SQLALCHEMY_DATABASE_URI=url, SQLALCHEMY_TRACK_MODIFICATIONS=False,

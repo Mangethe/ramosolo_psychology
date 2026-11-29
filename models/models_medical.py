@@ -15,6 +15,10 @@ class Patient(db.Model):
     phone = db.Column(db.String(40), default='')
     doctor = db.relationship('User', foreign_keys=[doctor_id])
 
+    @property
+    def reference(self):
+        return f'R{self.institution_id}-P{self.id}'
+
 
 class CareAssignment(db.Model):
     __tablename__ = 'care_assignments'
@@ -63,6 +67,7 @@ class Admission(db.Model):
 
 class BookingRequest(db.Model):
     __tablename__ = 'booking_requests'
+    __table_args__ = (db.UniqueConstraint('id', 'institution_id', name='booking_request_institution_identity'),)
     id = db.Column(db.Integer, primary_key=True)
     institution_id = db.Column(db.Integer, db.ForeignKey('institutions.id'), nullable=False)
     name = db.Column(db.String(120), nullable=False)

@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import csv
 import io
 import secrets
-from flask import abort, g, request, render_template, redirect, url_for, Response, flash
+from flask import abort, current_app, g, request, render_template, redirect, url_for, Response, flash
 from flask_login import current_user
 from sqlalchemy import select, func, update
 from sqlalchemy.exc import IntegrityError
@@ -65,11 +65,42 @@ def operational_change(row,kind,patient,clinical_only=False,doctor_only=False):
     record_history(kind,row,'assignment_updated',previous,previous_cover=prior_cover)
 
 
-def history(kind,identity):
-    return list(db.session.scalars(select(CoordinationHistory).where(
+def scoped_history(kind, identity):
+    return select(CoordinationHistory).where(
         CoordinationHistory.institution_id==g.membership.institution_id,
         CoordinationHistory.source_type==kind,CoordinationHistory.source_id==identity)
-        .order_by(CoordinationHistory.id)))
+
+
+def history(kind,identity):
+    return list(db.session.scalars(scoped_history(kind, identity).order_by(CoordinationHistory.id)))
+
+
+def require_followup_plan(row):
+    if current_app.config['OWNED_FOLLOWUP_ENABLED'] and (not row.owner_id or not row.due_at):
+        abort(400, 'Assign a responsible staff member and a due date first.')
+
+
+def acknowledge_work(kind, row):
+    if not current_app.config['OWNED_FOLLOWUP_ENABLED']:
+        abort(400)
+    active_owner = row.cover_id if row.owner_unavailable else row.owner_id
+    if current_user.id != active_owner:
+        abort(403)
+    require_followup_plan(row)
+    events = scoped_history(kind, row.id)
+    assignment = db.session.scalar(events.with_only_columns(func.max(CoordinationHistory.id))
+        .where(CoordinationHistory.action.in_(('assignment_updated', 'owner_changed')))) or 0
+    prior = db.session.scalar(events.with_only_columns(CoordinationHistory.id).where(
+        CoordinationHistory.action == 'acknowledge_work', CoordinationHistory.actor_id == current_user.id,
+        CoordinationHistory.id > assignment).limit(1))
+    if prior:
+        abort(409, 'This assignment has already been acknowledged.')
+
+
+def escalate_work(row):
+    if row.escalated:
+        abort(409, 'This item has already been escalated.')
+    row.escalated = True
 
 
 @bp.route('/med/coordination/policies',methods=['GET','POST'])
@@ -123,6 +154,7 @@ def discharge_followup(admission_id):
             row.policy_id=policy.id if policy else None
             if policy and row.due_at is None and row.owner_id:
                 row.due_at=(admission.discharged_at or utcnow())+timedelta(hours=policy.deadline_hours)
+            require_followup_plan(row)
             # Changing ownership/date invalidates the prior planning sign-off.
             row.planning_complete=False
             if action=='approve_planning':
@@ -134,6 +166,7 @@ def discharge_followup(admission_id):
                 row.agreed_action=text('agreed_action',1000,row.patient_visible)
         elif action=='contact_attempt':
             if g.membership.role=='admin':abort(403)
+            require_followup_plan(row)
             outcome=request.form.get('contact_outcome')
             if outcome not in ('no_answer','neutral_message','reached','successful_contact'):abort(400)
             if outcome in ('reached','successful_contact'):row.status='contacted'
@@ -145,7 +178,9 @@ def discharge_followup(admission_id):
             if outcome not in ('followup_completed','care_team_reviewed','patient_declined','agreed_outcome_recorded'):abort(400)
             row.outcome=outcome;row.closure_reason=text('closure_reason',1000);row.status='completed'
         elif action=='escalate':
-            row.escalated=True;record_history('discharge_followup',row,'escalated')
+            escalate_work(row)
+        elif action=='acknowledge_work':
+            acknowledge_work('discharge_followup', row)
         elif action=='cancel':
             if g.membership.role!='dr':abort(403)
             row.closure_reason=text('closure_reason',1000);row.status='cancelled'
@@ -177,6 +212,7 @@ def referrals():
         row=Referral(institution_id=patient.institution_id,patient_id=patient.id,direction=direction,
             other_party=other,requested_action=requested,referred_at=date('referred_at',True),
             owner_id=owner,due_at=date('due_at'),submission_key=key)
+        require_followup_plan(row)
         if row.referred_at>utcnow():abort(400)
         practitioner_id=request.form.get('practitioner_id',type=int)
         if practitioner_id:
@@ -207,11 +243,15 @@ def referral_detail(referral_id):
         if action=='assign':
             if g.membership.role not in ('dr','admin','dr_assist'):abort(403)
             operational_change(row,'referral',patient)
+            require_followup_plan(row)
         elif action=='clinical_note':
             if g.membership.role!='dr':abort(403)
             note=ReferralClinical(referral_id=row.id,author_id=current_user.id,content=text('clinical_content',12000))
             db.session.add(note);db.session.flush();audit('author_referral_clinical','referral_clinical',note.id)
-        elif action=='escalate':row.escalated=True
+        elif action=='escalate':
+            escalate_work(row)
+        elif action=='acknowledge_work':
+            acknowledge_work('referral', row)
         elif action=='update':
             row.next_action=text('next_action',1000,False)
             row.outstanding_information=text('outstanding_information',1000,False)
@@ -223,6 +263,8 @@ def referral_detail(referral_id):
             if target not in allowed:abort(400)
             if g.membership.role=='nurse':abort(403)  # record contacts/escalate, not clinical referral decisions
             if row.direction=='incoming' and target in ('accepted','declined') and g.membership.role!='dr':abort(403)
+            if target not in ('cancelled', 'declined'):
+                require_followup_plan(row)
             if target=='sent':
                 channel=request.form.get('consent_channel')
                 decision=latest_decision(patient.id,'referral_sharing',channel,row.other_party)
@@ -257,6 +299,7 @@ def referral_detail(referral_id):
             prior=row.appointment_id;row.appointment_id=appointment.id;row.appointment_at=appointment.starts_at
             record_history('referral',row,'appointment_rearranged',outcome=f'{prior or 0}->{appointment.id}')
         elif action=='contact_attempt':
+            require_followup_plan(row)
             code=request.form.get('contact_outcome')
             if code not in ('no_answer','neutral_message','reached'):abort(400)
             record_history('referral',row,'contact_attempt',outcome=code)
@@ -354,11 +397,18 @@ def review_plan(plan_id):
         latest_id=db.session.scalar(select(func.max(CarePlan.id)).where(CarePlan.patient_id==patient.id,
             CarePlan.institution_id==patient.institution_id))
         if latest_id!=plan_id:abort(409)
-        pending=ensure_review(plan_meta)
-        pending=db.session.scalar(select(CareReview).where(CareReview.id==pending.id).with_for_update().execution_options(populate_existing=True))
+        action=request.form.get('action')
+        pending=db.session.scalar(select(CareReview).where(CareReview.plan_id==plan_id,
+            CareReview.institution_id==patient.institution_id, CareReview.status=='pending')
+            .with_for_update().execution_options(populate_existing=True))
+        if current_app.config['OWNED_FOLLOWUP_ENABLED']:
+            if pending and request.form.get('review_id',type=int)!=pending.id:abort(409)
+            if not pending and (action!='assign' or request.form.get('review_id')):abort(409)
+        if not pending:
+            pending=ensure_review(plan_meta)
         if g.membership.role=='nurse' and (current_user.id not in (pending.owner_id,pending.cover_id) or not can_patient(patient.id,'care_plan')):abort(404)
         touch(pending,request.form.get('version',type=int))
-        action=request.form.get('action')
+        outcome_code=''
         if action=='assign':
             if g.membership.role not in ('dr','admin'):abort(403)
             operational_change(pending,'care_review',patient,True,True)
@@ -368,7 +418,16 @@ def review_plan(plan_id):
             if interval is not None:
                 pending.interval_days=interval
                 if pending.due_at is None:pending.due_at=utcnow()+timedelta(days=interval)
-        elif action=='escalate':pending.escalated=True
+            require_followup_plan(pending)
+        elif action=='escalate':
+            escalate_work(pending)
+        elif action=='acknowledge_work':
+            acknowledge_work('care_review', pending)
+        elif action=='cancel' and current_app.config['OWNED_FOLLOWUP_ENABLED']:
+            if g.membership.role!='dr':abort(403)
+            outcome_code=request.form.get('cancellation_category')
+            if outcome_code not in ('superseded_by_plan', 'entered_in_error', 'no_longer_required'):abort(400)
+            pending.status='cancelled'
         elif action=='complete':
             if g.membership.role!='dr' or not pending.owner_id or not pending.due_at:abort(403)
             expected=request.form.get('review_id',type=int)
@@ -387,7 +446,7 @@ def review_plan(plan_id):
                 due_at=next_date,interval_days=pending.interval_days)
             db.session.add(nxt);db.session.flush();record_history('care_review',nxt,'next_review_scheduled')
         else:abort(400)
-        record_history('care_review',pending,action);db.session.commit()
+        record_history('care_review',pending,action,outcome=outcome_code);db.session.commit()
         return redirect(url_for('med.review_plan',plan_id=plan_id))
     private=[]
     if can_patient(patient.id,'clinical_notes') or g.membership.role=='dr':

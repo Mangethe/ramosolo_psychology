@@ -1,0 +1,53 @@
+{% macro fields(draft=none, amendment=false) %}
+  <label>Encounter date and time · South Africa
+    <input type="datetime-local" name="encounter_at" value="{{ draft.encounter_at|localtime('%Y-%m-%dT%H:%M') if draft else '' }}" required>
+  </label>
+  {% if amendment %}
+  <label class="full">Reason for amendment<textarea name="reason" rows="2" maxlength="1000" required>{{ draft.reason if draft else '' }}</textarea></label>
+  {% endif %}
+  <label class="full">Record content<textarea name="content" rows="6" maxlength="12000" required>{{ draft.content if draft else '' }}</textarea></label>
+{% endmacro %}
+{% for row in rows %}
+<article class="panel">
+  <p>Recorded {{ row.created_at|localtime }} · Author #{{ row.author_id }} · Record #{{ row.id }}</p>
+  {% set signed = metadata.get(row.id) %}
+  {% if signed %}
+    <p>{{ 'Amendment' if signed.parent_id else 'Signed record' }} · Encounter {{ signed.encounter_at|localtime }} · Signed {{ signed.signed_at|localtime }}</p>
+    {% if signed.parent_id %}<p>Amends record #{{ signed.parent_id }} · {{ signed.reason }}</p>{% endif %}
+  {% else %}<p>Legacy record · signature and encounter time unavailable</p>{% endif %}
+  <p class="care-text">{{ row.content }}</p>
+  {% if author and row.id not in amended_ids %}
+    <details>
+      <summary>Draft an amendment</summary>
+      <form method="post" class="form-grid">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="parent_id" value="{{ row.id }}">
+        {{ fields(amendment=true) }}
+        <button class="button">Save amendment draft</button>
+      </form>
+    </details>
+  {% endif %}
+</article>
+{% else %}<p>No authorised records in this view.</p>{% endfor %}
+{% if author %}
+  {% for draft in drafts %}
+  <section class="panel">
+    <h2>{{ 'Amendment draft' if draft.parent_id else 'Unsigned draft' }} #{{ draft.id }}</h2>
+    <form method="post" class="form-grid" action="{{ url_for('med.update_clinical_draft', patient_id=patient.id, kind=kind, draft_id=draft.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="version" value="{{ draft.version }}">
+      {{ fields(draft, amendment=draft.parent_id is not none) }}
+      <label class="checkbox full"><input type="checkbox" name="clinician_confirmed">I have reviewed this record and authorise signing it.</label>
+      <div class="full"><button class="button outline" name="action" value="save">Save changes</button> <button class="button" name="action" value="sign">Sign record</button></div>
+    </form>
+  </section>
+  {% endfor %}
+  <section class="panel">
+    <h2>New draft</h2>
+    <form method="post" class="form-grid">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {{ fields() }}
+      <button class="button">Save draft</button>
+    </form>
+  </section>
+{% endif %}

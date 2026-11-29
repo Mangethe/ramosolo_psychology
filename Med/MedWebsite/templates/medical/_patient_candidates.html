@@ -1,0 +1,13 @@
+<section class="panel">
+  <h2>Possible matches</h2>
+  <p>Verify identity with the patient before linking. A shared name or contact detail can belong to different people.</p>
+  {% if candidates %}
+    <ul>
+    {% for candidate in candidates %}
+      <li><a href="{{ url_for('med.patient_detail', patient_id=candidate.id) }}">{{ candidate.name }} · {{ candidate.reference }}</a></li>
+    {% endfor %}
+    </ul>
+  {% else %}
+    <p>No matches found in your permitted patient records.</p>
+  {% endif %}
+</section>

@@ -10,7 +10,8 @@
     {% set links=links+[('med.patients','Patients'),('med.my_actions','My actions'),('med.referrals','Referral tracking'),('med.coordination_consent','Communication consent')] %}
     {% if capability('admissions') %}{% set links=links+[('med.admissions','Admissions')] %}{% endif %}
   {% endif %}
-  {% if capability('accounts') %}{% set links=links+[('admin.requests_queue','Booking requests'),('admin.users','Users & roles'),('admin.audit_log','Activity log')] %}{% endif %}
+  {% if intake_enabled and membership.role in ['admin','dr','dr_assist'] %}{% set links=links+[('med.intake_queue','Patient intake')] %}{% endif %}
+  {% if capability('accounts') %}{% if not intake_enabled %}{% set links=links+[('admin.requests_queue','Booking requests')] %}{% endif %}{% set links=links+[('admin.users','Users & roles'),('admin.audit_log','Activity log')] %}{% endif %}
   {% if capability('export') %}{% set links=links+[('med.export_records','Authorized exports')] %}{% endif %}
   {% set links=links+[('med.permission_matrix','Roles & permissions')] %}
 {% endif %}

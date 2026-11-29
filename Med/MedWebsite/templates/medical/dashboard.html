@@ -93,5 +93,13 @@
     </aside>
     {% endif %}
   </div>
+  {% if task_links %}
+  <section class="panel" aria-labelledby="dashboard-next-actions">
+    <h2 id="dashboard-next-actions">Next actions</h2>
+    <ul>
+    {% for label, link in task_links %}<li><a class="text-link" href="{{ link }}">{{ label }}</a></li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
 </div>
 {% endblock %}
