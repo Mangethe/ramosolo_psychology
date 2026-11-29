@@ -1,17 +1,17 @@
 """Permission matrix, least-privilege clinical views and deliberate data exports."""
 import csv
 import io
-from flask import abort, g, render_template, request, redirect, url_for, Response
+from flask import abort, current_app, g, render_template, request, redirect, url_for, Response
 from flask_login import current_user
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, update
 from extensions import db
 from access import (READ_PERMISSIONS, ROLE_MATRIX, DELEGABLE, accessible_patient, audit,
                     audit_views, can_patient, continuity_scope, patient_scope,
                     require_roles, require_capability)
 from models import (Patient, Membership, User, CareAssignment, PatientPermission, CarePlan,
                     ClinicalRecord, NursingObservation, ExternalPractitioner, PatientPreference,
-                    Appointment, ContinuityEvent)
-from medical_services import utcnow
+                    Appointment, ContinuityEvent, ClinicalWorkflow)
+from medical_services import parse_local, utcnow
 from .continuity import text_field
 from . import bp
 
@@ -86,8 +86,20 @@ def clinical_records(patient_id, kind):
     rows = list(db.session.scalars(records_query(kind).where(ClinicalRecord.patient_id == patient.id)
                                   .order_by(ClinicalRecord.id.desc())))
     audit_views('clinical_record', rows)
+    integrity = current_app.config['CLINICAL_INTEGRITY_ENABLED']
+    metadata = {}
+    drafts = []
+    if integrity:
+        scope = workflow_scope(patient, kind)
+        metadata = {row.record_id: row for row in db.session.scalars(scope.where(
+            ClinicalWorkflow.record_id.in_([row.id for row in rows])))}
+        if g.membership.role == 'dr':
+            drafts = list(db.session.scalars(scope.where(
+                ClinicalWorkflow.author_id == current_user.id, ClinicalWorkflow.state == 'draft')
+                .order_by(ClinicalWorkflow.id.desc())))
     return render_template('medical/records.html', patient=patient, rows=rows, kind=kind,
-                           author= g.membership.role == 'dr')
+                           author=g.membership.role == 'dr', integrity=integrity, metadata=metadata, drafts=drafts,
+                           amended_ids={row.parent_id for row in metadata.values()})
 
 
 @bp.post('/med/patients/<int:patient_id>/records/<kind>')
@@ -96,6 +108,19 @@ def create_clinical_record(patient_id, kind):
     if kind not in RECORD_KINDS:
         abort(404)
     patient = accessible_patient(patient_id, kind)
+    if current_app.config['CLINICAL_INTEGRITY_ENABLED']:
+        parent_id = request.form.get('parent_id', type=int)
+        if 'parent_id' in request.form and parent_id is None:
+            abort(400)
+        if parent_id is not None and not can_amend(patient, kind, parent_id):
+            abort(409)
+        draft = ClinicalWorkflow(institution_id=patient.institution_id, patient_id=patient.id,
+            author_id=current_user.id, kind=kind, parent_id=parent_id, **draft_fields(parent_id))
+        db.session.add(draft)
+        db.session.flush()
+        audit('create_draft', 'clinical_workflow', draft.id)
+        db.session.commit()
+        return redirect(url_for('med.clinical_records', patient_id=patient.id, kind=kind), code=303)
     if request.form.get('clinician_confirmed') != 'on':
         abort(400)
     row = ClinicalRecord(institution_id=patient.institution_id, patient_id=patient.id,
@@ -104,6 +129,70 @@ def create_clinical_record(patient_id, kind):
     audit('author_clinical_record', 'clinical_record', row.id)
     db.session.commit()
     return redirect(url_for('med.clinical_records', patient_id=patient.id, kind=kind))
+
+
+def workflow_scope(patient, kind):
+    return select(ClinicalWorkflow).where(ClinicalWorkflow.patient_id == patient.id,
+        ClinicalWorkflow.institution_id == patient.institution_id, ClinicalWorkflow.kind == kind)
+
+
+def can_amend(patient, kind, parent_id):
+    parent = db.session.scalar(records_query(kind).with_only_columns(ClinicalRecord.id).where(
+        ClinicalRecord.id == parent_id, ClinicalRecord.patient_id == patient.id))
+    return parent is not None and db.session.scalar(workflow_scope(patient, kind).where(
+        ClinicalWorkflow.parent_id == parent_id, ClinicalWorkflow.record_id.is_not(None))) is None
+
+
+def draft_fields(parent_id):
+    try:
+        encounter = parse_local(request.form.get('encounter_at', ''))
+    except ValueError:
+        abort(400)
+    if encounter > utcnow():
+        abort(400)
+    return dict(content=text_field('content', 12000), encounter_at=encounter,
+                reason=text_field('reason', 1000) if parent_id is not None else '')
+
+
+@bp.post('/med/patients/<int:patient_id>/records/<kind>/drafts/<int:draft_id>')
+@require_capability('clinical_author')
+def update_clinical_draft(patient_id, kind, draft_id):
+    if not current_app.config['CLINICAL_INTEGRITY_ENABLED'] or kind not in RECORD_KINDS:
+        abort(404)
+    patient = accessible_patient(patient_id, kind)
+    draft = db.session.scalar(workflow_scope(patient, kind).where(
+        ClinicalWorkflow.id == draft_id, ClinicalWorkflow.author_id == current_user.id))
+    if draft is None:
+        abort(404)
+    version = request.form.get('version', type=int)
+    if draft.state != 'draft' or version != draft.version:
+        abort(409)
+    action = request.form.get('action')
+    if action not in ('save', 'sign'):
+        abort(400)
+    values = {**draft_fields(draft.parent_id), 'version': version + 1}
+    if action == 'sign':
+        if request.form.get('clinician_confirmed') != 'on':
+            abort(400)
+        if draft.parent_id is not None and not can_amend(patient, kind, draft.parent_id):
+            abort(409)
+        record = ClinicalRecord(institution_id=patient.institution_id, patient_id=patient.id,
+            author_id=current_user.id, kind=kind, content=values['content'])
+        db.session.add(record)
+        db.session.flush()
+        values.update(record_id=record.id, content=None, signed_at=utcnow(),
+                      state='amended' if draft.parent_id is not None else 'signed')
+    changed = db.session.scalar(update(ClinicalWorkflow).where(
+        ClinicalWorkflow.id == draft.id, ClinicalWorkflow.institution_id == patient.institution_id,
+        ClinicalWorkflow.patient_id == patient.id, ClinicalWorkflow.author_id == current_user.id,
+        ClinicalWorkflow.state == 'draft', ClinicalWorkflow.version == version)
+        .values(**values).returning(ClinicalWorkflow.id))
+    if changed is None:
+        abort(409)
+    audit('sign_amendment' if action == 'sign' and draft.parent_id else f'{action}_draft',
+          'clinical_workflow', draft.id)
+    db.session.commit()
+    return redirect(url_for('med.clinical_records', patient_id=patient.id, kind=kind), code=303)
 
 
 @bp.get('/med/patients/<int:patient_id>/observations')

@@ -29,6 +29,8 @@ AUTH_TABLES = {'portal_sessions', 'account_verifications', 'security_emails', 'a
                'account_recoveries'}
 DELIVERY_TABLES = {'appointment_emails', 'delivery_limits', 'verified_phones', 'phone_challenges'}
 PIPELINE_TABLES = {'email_delivery_runs'}
+INTAKE_TABLES = {'intake_cases', 'intake_submissions'}
+CLINICAL_INTEGRITY_TABLES = {'clinical_workflows'}
 
 
 def test_factory_cli_schema_after_rollback_and_connection_reuse(isolated_database):
@@ -176,7 +178,8 @@ def test_reconciliation_draft_applies_to_reconstructed_production_fixture(isolat
         assert connection.execute('SELECT version FROM ramosolo.schema_versions ORDER BY version').fetchall() == [
             (n,) for n in range(1, 10)]
         orm_columns = {(table.name, column.name) for table in db.metadata.tables.values()
-            if table.name not in AUTH_TABLES | DELIVERY_TABLES | PIPELINE_TABLES for column in table.columns}
+            if table.name not in AUTH_TABLES | DELIVERY_TABLES | PIPELINE_TABLES | INTAKE_TABLES | CLINICAL_INTEGRITY_TABLES
+            for column in table.columns}
         fixture_columns = set(connection.execute("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='ramosolo'").fetchall())
         assert orm_columns <= fixture_columns
         assert connection.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema='ramosolo' AND table_type='BASE TABLE'").fetchone()[0] == 51
@@ -458,6 +461,13 @@ def test_reconciliation_migrated_fixture_supports_app_writes_and_boundaries(isol
         connection.rollback()
         connection.execute('REVOKE SELECT (id) ON ramosolo.patients FROM anon')
         connection.execute(followup_permissions)
+        intake_tables_before, intake_rows_before = existing_projection(connection)
+        connection.execute((ROOT/'supabase/review/patient_intake_draft.sql').read_text(encoding='utf-8'))
+        assert existing_projection(connection, intake_tables_before)[1] == intake_rows_before
+        assert connection.execute("SELECT has_table_privilege('anon', 'ramosolo.intake_cases', 'SELECT'), "
+            "has_table_privilege('ramosolo_app_runtime', 'ramosolo.intake_cases', 'UPDATE'), "
+            "has_table_privilege('ramosolo_app_runtime', 'ramosolo.intake_submissions', 'UPDATE')").fetchone() == (
+                False, True, False)
         existing_tables, rows_before_authority = existing_projection(connection)
         grants_before_authority = existing_table_grants(connection)
         ledger_query = 'SELECT version FROM ramosolo.schema_versions ORDER BY version'
@@ -796,10 +806,11 @@ def local_pg():
         log=directory/'synthetic-command.log'
         with log.open('w',encoding='utf-8') as output:
             result=subprocess.run([str(BIN/args[0]),*args[1:]],stdout=output,stderr=subprocess.STDOUT,
-                creationflags=flags,timeout=60)
+                creationflags=flags,timeout=180 if args[0]=='initdb.exe' else 60)
         if result.returncode:
             pytest.fail('Isolated PostgreSQL command failed: '+log.read_text(encoding='utf-8',errors='replace'))
-    run(['initdb.exe','-D',str(data_directory),'-U','qa_owner','-A','trust','--no-locale','--encoding=UTF8'])
+    # The cluster is disposable and this suite does not rehearse crash recovery.
+    run(['initdb.exe','-D',str(data_directory),'-U','qa_owner','-A','trust','--no-locale','--encoding=UTF8','--no-sync'])
     run(['pg_ctl.exe','-D',str(data_directory),'-l',str(directory/'synthetic-server.log'),'-o',
          f'-h 127.0.0.1 -p {port} -c shared_buffers=16MB -c max_connections=24','-w','start'])
     dsn=f'postgresql://qa_owner@127.0.0.1:{port}/postgres'
@@ -835,6 +846,175 @@ def isolated_database(local_pg):
 
 def migration(number):
     return next((ROOT/'migrations').glob(f'{number:03}_*.sql')).read_bytes().decode('utf-8')
+
+
+def test_release_rehearsal_restricted_logins_and_restore(isolated_database, tmp_path):
+    import re
+    from contextlib import ExitStack
+    from cryptography.fernet import Fernet
+    import pyotp
+    from sqlalchemy.engine import make_url
+    from werkzeug.security import generate_password_hash
+    from models import BookingRequest
+    from security_email import FakeMailProvider, deliver_with_run
+    from test_intake import local_future
+    from test_release_candidate import csrf
+
+    review = ROOT / 'supabase' / 'review'
+    unique = uuid.uuid4().hex
+    web_role, worker_role = 'qa_web_' + unique, 'qa_worker_' + unique
+    restored_name = 'qa_restore_' + unique
+    owner_url = make_url(isolated_database)
+    restored_url = owner_url.set(database=restored_name).render_as_string()
+    password = 'Synthetic release rehearsal password 5!'
+    accounts = {'dr': 'fixture-doctor-a', 'nurse': 'fixture-nurse',
+                'dr_assist': 'fixture-assistant', 'admin': 'fixture-admin', 'patient': 'fixture-patient'}
+    auth_key = Fernet.generate_key()
+
+    def make_app(url):
+        app = create_app({
+            'TESTING': True, 'SECRET_KEY': 'synthetic-release-rehearsal', 'AUTH_MFA_KEY': auth_key,
+            'SQLALCHEMY_DATABASE_URI': url.set(drivername='postgresql+psycopg').render_as_string(),
+            'SQLALCHEMY_ENGINE_OPTIONS': {'pool_size': 1, 'max_overflow': 0},
+            'DB_SCHEMA': 'ramosolo', 'AUTH_REQUIRE_STAFF_MFA': True, 'WTF_CSRF_ENABLED': True,
+            'PATIENT_INTAKE_ENABLED': False, 'CLINICAL_INTEGRITY_ENABLED': False,
+            'OWNED_FOLLOWUP_ENABLED': False, 'PUBLIC_INSTITUTION_ID': None, 'BOOKING_TERMS': {},
+            'AUTH_SSO_ENABLED': False, 'MAIL_PROVIDER': 'fake', 'MAIL_LIVE_ENABLED': False,
+            'APPOINTMENT_EMAIL_ENABLED': False, 'SMS_PROVIDER': 'disabled',
+        })
+        with app.app_context():
+            cleanup.callback(db.engine.dispose)
+        return app
+
+    with ExitStack() as cleanup, psycopg.connect(isolated_database, autocommit=True) as owner:
+        fixture = (ROOT/'tests/fixtures/ramosolo_live_fixture.sql').read_text(encoding='utf-8')
+        marker = 'CREATE TRIGGER attendance_event_guard'
+        # The reconstruction seeds historical rows before adding operational triggers.
+        owner.execute(fixture.replace(marker, 'UPDATE ramosolo.appointments SET was_confirmed=true WHERE id=1;\n'
+                                      + marker, 1))
+        owner.execute("""INSERT INTO ramosolo.medical_invoices
+            (institution_id, doctor_id, appointment_id, total, currency, state, created_by, created_at)
+            VALUES (1, 1, 1, 100.00, 'ZAR', 'issued', 1, timestamp '2026-11-17 08:00')""")
+        tables, baseline = existing_projection(owner)
+        owner.execute((review/'reconciliation_constraints_preflight.sql').read_text(encoding='utf-8'))
+        owner.execute('SET ROLE postgres')
+        for number in range(10, 18):
+            owner.execute(migration(number))
+        owner.execute('RESET ROLE')
+        # A prior test in this disposable cluster may have used the same grant roles.
+        owner.execute('DROP ROLE IF EXISTS ramosolo_app_runtime, ramosolo_mail_worker')
+        owner.execute((ROOT/'verification/runtime_roles.sql').read_text(encoding='utf-8'))
+        for name in ('runtime_permissions_followup', 'patient_intake_draft', 'clinical_integrity_draft'):
+            owner.execute((review/f'{name}.sql').read_text(encoding='utf-8'))
+        assert existing_projection(owner, tables)[1] == baseline
+        assert owner.execute("SELECT to_regclass('ramosolo.representative_authority_decisions') IS NULL").fetchone() == (True,)
+
+        for login, grants in ((web_role, 'ramosolo_app_runtime'), (worker_role, 'ramosolo_mail_worker')):
+            owner.execute(sql.SQL('CREATE ROLE {} LOGIN INHERIT NOBYPASSRLS').format(sql.Identifier(login)))
+            owner.execute(sql.SQL('GRANT {} TO {}').format(sql.Identifier(grants), sql.Identifier(login)))
+
+        owner_app = make_app(owner_url)
+        with owner_app.app_context():
+            encoded = generate_password_hash(password)
+            for role in ('nurse', 'admin'):
+                user = User(name='Synthetic fixture ' + role, email=accounts[role] + '@example.test',
+                            password_hash=encoded, session_version=1)
+                db.session.add(user)
+                db.session.flush()
+                db.session.add(Membership(user_id=user.id, role=role, institution_id=1))
+                if role == 'nurse':
+                    db.session.flush()
+                    db.session.add(CareAssignment(patient_id=1, nurse_id=user.id))
+            for user in db.session.scalars(select(User).where(User.email.in_(
+                    [account + '@example.test' for account in accounts.values()]))):
+                user.password_hash = encoded
+                db.session.add(AccountVerification(user_id=user.id, verified_email=user.email, verified_at=1))
+            db.session.commit()
+
+        web_app = make_app(owner_url.set(username=web_role))
+        with web_app.app_context():
+            with db.engine.connect() as connection:
+                physical = connection.connection.driver_connection
+                assert connection.execute(text('SELECT current_user, current_schema()')).one() == (web_role, 'ramosolo')
+                with pytest.raises(ProgrammingError) as blocked:
+                    connection.execute(text('SELECT * FROM account_recoveries LIMIT 1'))
+                assert blocked.value.orig.sqlstate == '42501'
+                connection.rollback()
+            with db.engine.connect() as connection:
+                assert connection.connection.driver_connection is physical
+                assert connection.scalar(text('SELECT current_schema()')) == 'ramosolo'
+
+        guest = web_app.test_client()
+        booking = dict(full_name='Synthetic rehearsal enquiry', email='rehearsal@example.test',
+                       phone='0200000000', service_type='Individual therapy', preferred_at=local_future(),
+                       consent='on')
+        assert guest.post('/book', data=booking).status_code == 400
+        assert guest.post('/book', data={**booking, 'csrf_token': csrf(guest.get('/book'))}).status_code == 302
+
+        for role, account in accounts.items():
+            client = web_app.test_client()
+            response = client.post('/auth/login', data={
+                'csrf_token': csrf(client.get('/auth/login')), 'email': account + '@example.test',
+                'password': password,
+            })
+            assert response.status_code == 302
+            if role != 'patient':
+                assert response.location.endswith('/auth/mfa')
+                assert client.get('/med').status_code == 302
+                enrollment = client.get('/auth/mfa')
+                secret = re.search(rb'<code>([A-Z2-7]+)</code>', enrollment.data)[1].decode()
+                verified = client.post('/auth/mfa', data={'csrf_token': csrf(enrollment),
+                                       'code': pyotp.TOTP(secret).now()})
+                assert b'Save your recovery codes' in verified.data
+            dashboard = client.get('/med')
+            assert dashboard.status_code == 200
+            assert b'dashboard-next-actions' not in dashboard.data
+            assert b'Synthetic fixture patient C' not in dashboard.data
+            assert client.get('/med/appointments').status_code == 200
+            assert client.get('/med/patients/3').status_code == (403 if role == 'patient' else 404)
+            if role == 'admin':
+                assert booking['full_name'].encode() in client.get('/admin/requests').data
+            if role == 'dr':
+                notes = '/med/patients/1/records/clinical_notes'
+                assert client.post(notes, data={'csrf_token': csrf(client.get(notes)),
+                                   'content': 'Synthetic rehearsal note', 'clinician_confirmed': 'on'}).status_code == 302
+            if role in ('dr_assist', 'nurse', 'admin', 'patient'):
+                assert client.get('/med/patients/1/records/clinical_notes').status_code in (403, 404)
+
+        with make_app(owner_url.set(username=worker_role)).app_context():
+            assert db.session.execute(text('SELECT current_user')).scalar_one() == worker_role
+            provider = FakeMailProvider()
+            assert deliver_with_run(provider).state == 'completed'
+            assert provider.messages
+            for table in ('clinical_records', 'clinical_workflows', 'intake_cases', 'medical_invoices'):
+                with pytest.raises(ProgrammingError) as denied:
+                    db.session.execute(text(f'SELECT * FROM {table} LIMIT 1'))
+                assert denied.value.orig.sqlstate == '42501'
+                db.session.rollback()
+
+        snapshot = tmp_path / 'synthetic-rehearsal.backup'
+        assert owner_url.host == '127.0.0.1' and restored_name.startswith('qa_restore_')
+        subprocess.run([str(BIN/'pg_dump.exe'), '--format=custom', '--file', str(snapshot),
+                        '--dbname', isolated_database], check=True, capture_output=True, timeout=60)
+        # Prove that recovery restores the backup checkpoint, not later application writes.
+        assert guest.post('/book', data={**booking, 'full_name': 'Synthetic after backup',
+                          'csrf_token': csrf(guest.get('/book'))}).status_code == 302
+        owner.execute(sql.SQL('CREATE DATABASE {}').format(sql.Identifier(restored_name)))
+        try:
+            subprocess.run([str(BIN/'pg_restore.exe'), '--exit-on-error', '--dbname', restored_url,
+                            str(snapshot)], check=True, capture_output=True, timeout=60)
+            with psycopg.connect(restored_url) as restored_owner:
+                assert restored_owner.execute('SELECT count(*) FROM ramosolo.medical_invoices').fetchone() == (1,)
+            restored_app = make_app(owner_url.set(username=web_role, database=restored_name))
+            with restored_app.app_context():
+                assert db.session.execute(text('SELECT current_user')).scalar_one() == web_role
+                assert db.session.scalar(select(BookingRequest.name)) == booking['full_name']
+                assert db.session.scalar(select(ClinicalRecord.content)) == 'Synthetic rehearsal note'
+                assert db.session.scalar(text("SELECT to_regclass('ramosolo.clinical_workflows') IS NOT NULL"))
+                db.session.remove()
+                db.engine.dispose()
+        finally:
+            owner.execute(sql.SQL('DROP DATABASE {} WITH (FORCE)').format(sql.Identifier(restored_name)))
 
 
 def test_account_security_drafts_are_additive_and_private(isolated_database):
@@ -909,7 +1089,7 @@ def test_new_database_migrations_match_orm_and_preserve_synthetic_existing_rows(
     try:
         actual=inspect(engine)
         for table in db.metadata.sorted_tables:
-            if table.name in AUTH_TABLES | DELIVERY_TABLES | PIPELINE_TABLES:
+            if table.name in AUTH_TABLES | DELIVERY_TABLES | PIPELINE_TABLES | INTAKE_TABLES | CLINICAL_INTEGRITY_TABLES:
                 continue  # Historical baseline before the independent auth drafts.
             columns={c['name']:c for c in actual.get_columns(table.name)}
             assert set(columns)==set(table.columns.keys()),table.name
@@ -977,6 +1157,71 @@ def pg_case(isolated_database):
 
 def client_for(case,role):
     return authenticated_app_client(case[0], case[2][role], None)
+
+
+def test_intake_concurrent_guest_and_patient_retries(pg_case):
+    from test_intake import enquiry_data, key
+    from models import BookingRequest, IntakeCase
+
+    app = pg_case[0]
+    with app.app_context():
+        patient = db.session.get(Patient, pg_case[1]['patient'])
+        app.config.update(PATIENT_INTAKE_ENABLED=True, PUBLIC_INSTITUTION_ID=patient.institution_id)
+    guests = [app.test_client() for _ in range(2)]
+    fields = enquiry_data(guests[0])
+    assert simultaneous(lambda i: guests[i].post('/book', data=fields).status_code) == [302, 302]
+    staff = [client_for(pg_case, 'dr') for _ in range(2)]
+    person = {'name': 'Synthetic concurrent intake patient', 'submission_key': key(staff[0].get('/med/patients'))}
+    assert simultaneous(lambda i: staff[i].post('/med/patients', data=person).status_code) == [302, 302]
+    with app.app_context():
+        assert db.session.scalar(select(func.count(BookingRequest.id))) == 1
+        assert db.session.scalar(select(func.count(IntakeCase.request_id))) == 1
+        assert db.session.scalar(select(func.count(Patient.id)).where(Patient.name == person['name'])) == 1
+
+
+def test_clinical_draft_migration_and_concurrent_sign(pg_case, isolated_database):
+    from test_clinical_integrity import encounter_time
+    from models import ClinicalWorkflow
+
+    app, identities, _ = pg_case
+    app.config['CLINICAL_INTEGRITY_ENABLED'] = True
+    patient_id = identities['patient']
+    with app.app_context():
+        patient = db.session.get(Patient, patient_id)
+        old = ClinicalRecord(institution_id=patient.institution_id, patient_id=patient_id,
+            author_id=patient.doctor_id, kind='clinical_notes', content='Synthetic retained record')
+        db.session.add(old)
+        db.session.flush()
+        old_id = old.id
+        db.session.commit()
+    with psycopg.connect(isolated_database, autocommit=True) as connection:
+        # ORM fixture created the empty target. Replay the actual reviewed candidate from its prerequisite shape.
+        if connection.execute("SELECT to_regnamespace('ramosolo')").fetchone() == (None,):
+            connection.execute('ALTER SCHEMA public RENAME TO ramosolo')
+        assert connection.execute('SELECT count(*) FROM ramosolo.clinical_workflows').fetchone() == (0,)
+        connection.execute('DROP TABLE ramosolo.clinical_workflows')
+        draft = (ROOT/'supabase/review/clinical_integrity_draft.sql').read_text(encoding='utf-8')
+        connection.execute(draft)
+        assert connection.execute('SELECT content FROM ramosolo.clinical_records WHERE id = %s',
+                                  (old_id,)).fetchone() == ('Synthetic retained record',)
+        with pytest.raises(psycopg.errors.RaiseException, match='prerequisite or empty-target'):
+            connection.execute(draft)
+        connection.rollback()
+    base = f'/med/patients/{patient_id}/records/clinical_notes'
+    staff = [client_for(pg_case, 'dr') for _ in range(2)]
+    fields = {'encounter_at': encounter_time(), 'content': 'Synthetic signed record'}
+    assert staff[0].post(base, data=fields).status_code == 303
+    with app.app_context():
+        workflow_id = db.session.scalar(select(ClinicalWorkflow.id))
+    statuses = simultaneous(lambda i: staff[i].post(f'{base}/drafts/{workflow_id}', data={**fields,
+        'version': 1, 'action': 'sign', 'clinician_confirmed': 'on'}).status_code)
+    assert sorted(statuses) == [303, 409]
+    with psycopg.connect(isolated_database, autocommit=True) as connection:
+        final_id = connection.execute('SELECT record_id FROM ramosolo.clinical_workflows').fetchone()[0]
+        assert connection.execute("SELECT count(*) FROM ramosolo.clinical_records WHERE kind = 'clinical_notes'").fetchone() == (2,)
+        with pytest.raises(psycopg.errors.RaiseException, match='immutable'):
+            connection.execute('UPDATE ramosolo.clinical_records SET content = %s WHERE id = %s',
+                               ('Synthetic forbidden edit', final_id))
 
 
 def test_simultaneous_phone_checks_claim_once_in_postgres(pg_case):
@@ -1220,11 +1465,14 @@ def test_forward_ramosolo_007_008_preserve_financial_provenance_and_guard_outbox
 
 def test_simultaneous_referral_creation_and_state_update(pg_case):
     app,ids,logins=pg_case
-    from models import Referral
+    app.config['OWNED_FOLLOWUP_ENABLED'] = True
+    from models import CoordinationHistory, Referral
     from datetime import timezone
     referred=(utcnow()-timedelta(days=1)).replace(tzinfo=timezone.utc).astimezone(TZ).isoformat(timespec='minutes')
+    due=(utcnow()+timedelta(days=1)).replace(tzinfo=timezone.utc).astimezone(TZ).isoformat(timespec='minutes')
     data=dict(patient_id=ids['patient'],direction='incoming',other_party='Synthetic service',
-        referred_at=referred,requested_action='Arrange contact',owner_id=int(logins['dr'].split(':')[0]),submission_key=uuid.uuid4().hex)
+        referred_at=referred,due_at=due,requested_action='Arrange contact',
+        owner_id=int(logins['dr'].split(':')[0]),submission_key=uuid.uuid4().hex)
     assert simultaneous(lambda i:client_for(pg_case,'dr').post('/med/referrals',data=data).status_code)==[302,302]
     with app.app_context():
         assert db.session.scalar(select(func.count(Referral.id)))==1
@@ -1233,10 +1481,19 @@ def test_simultaneous_referral_creation_and_state_update(pg_case):
         version=1,action='transition',status='acknowledged',response_at=referred)).status_code)
     assert sorted(replies)==[302,409]
     with app.app_context():assert db.session.scalar(select(Referral.version))==2
+    for version, action in ((2, 'acknowledge_work'), (3, 'escalate')):
+        replies=simultaneous(lambda i:client_for(pg_case,'dr').post(f'/med/referrals/{identity}',
+            data=dict(version=version,action=action)).status_code)
+        assert sorted(replies)==[302,409]
+        with app.app_context():
+            assert db.session.scalar(select(func.count(CoordinationHistory.id)).where(
+                CoordinationHistory.source_type=='referral',CoordinationHistory.source_id==identity,
+                CoordinationHistory.action==action))==1
 
 
 def test_simultaneous_review_signoff_preserves_one_signed_review_and_next_task(pg_case):
     app,ids,_=pg_case
+    app.config['OWNED_FOLLOWUP_ENABLED'] = True
     from models import CareReview, CareReviewSignoff
     from coordination_services import ensure_review
     from flask import g

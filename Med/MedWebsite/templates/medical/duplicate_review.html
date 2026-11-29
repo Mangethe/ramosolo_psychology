@@ -1,0 +1,6 @@
+{% extends 'portal.html' %}
+{% block content %}
+<h1>Review possible duplicates</h1>
+<p><a href="{{ url_for('med.patient_detail', patient_id=patient.id) }}">Patient record {{ patient.reference }}</a></p>
+{% include 'medical/_patient_candidates.html' %}
+{% endblock %}

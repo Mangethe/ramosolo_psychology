@@ -187,6 +187,22 @@ try {
       report.checks.push('Mobile contact preferences support keyboard changes and save navigation');
     }
     if(role==='dr_assist'){
+      await navigate('/med/intake');
+      await until("!document.documentElement.classList.contains('session-screen-locked')");
+      await fit('Mobile intake queue');
+      await evaluate("document.querySelector('main a[href^=\"/med/intake/\"]').focus()");
+      await key('Enter');
+      await until("location.pathname.startsWith('/med/intake/') && !document.documentElement.classList.contains('session-screen-locked')");
+      await fit('Mobile intake detail');
+      await evaluate("document.querySelector('[name=status]').focus()");
+      await key('Tab');
+      assert(await evaluate("document.activeElement.name==='due_at'"));
+      for(let step=0;step<10 && await evaluate("document.activeElement.name==='due_at'");step++)await key('Tab');
+      assert(await evaluate("document.activeElement.name==='patient_reference'"));
+      await viewport(1440,1000);
+      await fit('Desktop intake detail');
+      await viewport(390,844);
+      report.checks.push('Intake queue and detail support keyboard navigation on mobile');
       await screenshot('assistant-mobile-menu');
       await navigate('/med/appointments');
       await until("!document.documentElement.classList.contains('session-screen-locked') && !document.querySelector('.workspace-main').inert");
@@ -196,6 +212,27 @@ try {
       await screenshot('assistant-mobile-table');
       await navigate('/med');
       await viewport(1440,1000);await screenshot('assistant-desktop');
+    }
+    await navigate('/med');
+    await until("!document.documentElement.classList.contains('session-screen-locked') && document.querySelector('#dashboard-next-actions')");
+    await fit('Mobile '+role+' next actions');
+    await evaluate("document.querySelector('#dashboard-next-actions').parentElement.querySelector('a').focus()");
+    await key('Tab');
+    assert(await evaluate("Array.from(document.querySelectorAll('#dashboard-next-actions ~ * a')).indexOf(document.activeElement)===1"));
+    report.checks.push(role+': dashboard next actions support keyboard navigation');
+    if(role==='dr'){
+      await navigate('/med/patients/1/records/clinical_notes');
+      await until("!document.documentElement.classList.contains('session-screen-locked')");
+      await fit('Mobile clinical drafts');
+      await evaluate("document.querySelector('[name=content]').focus()");
+      await key('Tab');
+      assert(await evaluate("document.activeElement.name==='clinician_confirmed'"));
+      await key('Tab');
+      assert(await evaluate("document.activeElement.value==='save'"));
+      await viewport(1440,1000);
+      await fit('Desktop clinical drafts');
+      await viewport(390,844);
+      report.checks.push('Clinical draft review and save controls are keyboard accessible');
     }
     await viewport(1440,1000);await fit('Desktop '+role+' workspace');await viewport(390,844);
     await evaluate("document.querySelector('form[action=\"/auth/logout\"]').requestSubmit()");

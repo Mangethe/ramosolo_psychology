@@ -1,0 +1,59 @@
+{% extends 'portal.html' %}
+{% block content %}
+<p><a href="{{ url_for('med.intake_queue') }}">Back to patient intake</a></p>
+<h1>Intake enquiry {{ enquiry.id }}</h1>
+<section class="panel">
+  <h2>{{ labels[state] }}</h2>
+  <dl class="care-details">
+    <dt>Enquirer</dt><dd>{{ enquiry.name }} · {{ enquiry.email }} · {{ enquiry.phone }}</dd>
+    <dt>Service</dt><dd>{{ enquiry.service }}</dd>
+    <dt>Requested time</dt><dd>{{ enquiry.preferred_at|localtime }}</dd>
+    <dt>Patient</dt><dd>{% if patient %}<a href="{{ url_for('med.patient_detail', patient_id=patient.id) }}">{{ patient.name }} · {{ patient.reference }}</a>{% else %}Unlinked{% endif %}</dd>
+    {% if booked %}<dt>Linked appointment</dt><dd>{{ booked.starts_at|localtime }} · {{ booked.status|replace('_', ' ') }}</dd>{% endif %}
+  </dl>
+</section>
+{% if state in ('enquiry', 'pending_information', 'ready') %}
+  {% include 'medical/_patient_candidates.html' %}
+{% endif %}
+{% if state != 'closed' %}
+<section class="panel">
+  <h2>Update intake</h2>
+  <form method="post" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="version" value="{{ case.version if case else 0 }}">
+    <label>Status
+      <select name="status" required>
+        <option value="{{ state }}">{{ labels[state] }}</option>
+        {% for target in transitions %}<option value="{{ target }}">{{ labels[target] }}</option>{% endfor %}
+      </select>
+    </label>
+    {% if membership.role == 'admin' %}
+    <label>Intake owner
+      <select name="owner_id">
+        <option value="">Choose an owner</option>
+        {% for member in team %}<option value="{{ member.user_id }}"{% if case and case.owner_id == member.user_id %} selected{% endif %}>{{ member.user.name }} · {{ roles[member.role] }}</option>{% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <label>Due date and time · South Africa
+      <input type="datetime-local" name="due_at" value="{{ case.due_at|localtime('%Y-%m-%dT%H:%M') if case and case.due_at else '' }}">
+    </label>
+    {% if state == 'ready' %}
+    <label>Verified patient reference for assignment
+      <input name="patient_reference" maxlength="24" placeholder="R1-P123">
+    </label>
+    <p>If this person needs a new patient record, use <a href="{{ url_for('med.patients') }}">Patients</a> after reviewing the possible matches.</p>
+    {% elif state == 'assigned' %}
+    <label>Scheduled appointment for this intake
+      <select name="appointment_id">
+        <option value="">Choose a scheduled appointment</option>
+        {% for slot in slots %}<option value="{{ slot.id }}">{{ slot.starts_at|localtime }} · {{ slot.service }}</option>{% endfor %}
+      </select>
+    </label>
+    <p>Use the <a href="{{ url_for('med.appointments') }}">appointment workflow</a> to book a time before marking this stage complete.</p>
+    {% endif %}
+    <div class="full"><button class="button">Save intake</button></div>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

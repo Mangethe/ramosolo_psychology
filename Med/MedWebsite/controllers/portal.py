@@ -10,6 +10,8 @@ from access import (appointment_assignment, appointment_institution, require_rol
 from medical_services import SERVICES, utcnow, parse_local, statistics, doctors, TZ
 from . import bp
 from continuity_services import current_plan, record_event, archive_events
+from intake_services import claim_submission, form_key
+from dashboard_actions import next_actions
 
 ALL = tuple(ROLE_MATRIX)
 STAFF = tuple(role for role, permissions in ROLE_MATRIX.items() if 'operational' in permissions)
@@ -77,7 +79,7 @@ def dashboard():
               'dr_assist': 'Keep the day running smoothly', 'admin': 'Your practice overview',
               'patient': 'A little clarity for your next step'}
     return render_template('medical/dashboard.html', stats=stats, appointments=appointments,
-        next_appointment=next_appointment, title=titles[g.membership.role], now=now,
+        next_appointment=next_appointment, title=titles[g.membership.role], now=now, task_links=next_actions(),
         periods=DASHBOARD_PERIODS, period=period, selected_day=days[selected] if selected is not None else None,
         chart=chart, chart_max=max(1, max(count for _, count in chart)), chart_total=sum(counts.values()),
         list_total=counts.get(selected, 0) if selected is not None else sum(counts.values()))
@@ -91,11 +93,11 @@ def patients():
                                      appointment_filter=appointment_assignment())
     q = request.args.get('q', '').strip().lower()[:100]
     if q:
-        rows = [p for p in rows if q in p.name.lower() or q in (p.email or '').lower()]
+        rows = [p for p in rows if q in p.name.lower() or q in (p.email or '').lower() or q == p.reference.lower()]
     audit_views('patient', rows)
     return render_template('medical/patients.html', patients=rows, latest=latest,
         admitted=admitted, now=utcnow(), cutoff=utcnow()-timedelta(days=90), q=q,
-        doctors=doctors(g.membership.institution_id))
+        doctors=doctors(g.membership.institution_id), submission_key=form_key())
 
 
 @bp.post('/med/patients')
@@ -114,6 +116,8 @@ def create_patient():
     phone = request.form.get('phone', '').strip()
     if not 2 <= len(name) <= 120 or len(email) > 254 or len(phone) > 40:
         abort(400)
+    if not claim_submission(g.membership.institution_id, 'patient', current_user.id, selected, name, email, phone):
+        return redirect(url_for('med.patients'))
     patient = Patient(institution_id=g.membership.institution_id, doctor_id=selected,
         name=name, email=email, phone=phone)
     db.session.add(patient)

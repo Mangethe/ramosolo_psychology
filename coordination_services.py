@@ -395,4 +395,5 @@ def action_items():
                 add('continuity','attendance',row['id'],row['patient_id'],'Review scheduling follow-up',
                     url_for('med.legacy_followup',followup_id=row['id']),row['state'],row.get('owner_id'),
                     row.get('due_at'),row['checked_at'],row.get('escalated',False))
+                items[-1]['scheduling_rule'] = row['rule']
     return items

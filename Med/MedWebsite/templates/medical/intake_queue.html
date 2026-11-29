@@ -1,0 +1,24 @@
+{% extends 'portal.html' %}
+{% block content %}
+<h1>{{ 'Closed intake' if closed else 'Patient intake' }}</h1>
+<p><a href="{{ url_for('med.intake_queue', view='open' if closed else 'closed') }}">{{ 'Open intake' if closed else 'View closed intake' }}</a></p>
+<div class="panel table-wrap" tabindex="0" role="region" aria-label="Intake enquiries">
+  <table>
+    <thead><tr><th>Enquirer</th><th>Service</th><th>Next action</th><th>Owner</th><th>Due</th></tr></thead>
+    <tbody>
+    {% for enquiry, case, owner in rows %}
+      <tr>
+        <td><a href="{{ url_for('med.intake_detail', request_id=enquiry.id) }}">{{ enquiry.name }}</a></td>
+        <td>{{ enquiry.service }}</td>
+        {% set state = case.status if case else 'enquiry' %}
+        <td>{{ labels[state] }}<br><small>{{ next_actions[state] }}</small>{% if not closed and (not case or not case.owner_id) %} · needs owner{% endif %}</td>
+        <td>{{ owner or 'Unassigned' }}</td>
+        <td>{{ case.due_at|localtime if case and case.due_at else 'Unset' }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5">No enquiries in this view.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

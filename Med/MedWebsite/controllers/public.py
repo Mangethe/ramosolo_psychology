@@ -1,7 +1,8 @@
 from flask import Response, current_app, render_template, request, redirect, url_for, flash
 from sqlalchemy import select
 from extensions import db
-from models import Institution, BookingRequest
+from models import Institution, BookingRequest, IntakeCase
+from intake_services import claim_submission, enabled as intake_enabled, form_key
 from medical_services import SERVICES, parse_local, utcnow
 from policy_info import POLICY, OFFICIAL_LINKS, CARD
 from security_email import trusted_origin
@@ -28,6 +29,9 @@ def public_institution():
     query = select(Institution).where(Institution.kind == 'medical')
     if selected:
         query = query.where(Institution.id == selected)
+    elif intake_enabled():
+        institutions = list(db.session.scalars(query.order_by(Institution.id).limit(2)))
+        return institutions[0] if len(institutions) == 1 else None
     return db.session.scalar(query.order_by(Institution.id))
 
 
@@ -102,10 +106,16 @@ def book():
                 raise ValueError()
         except (ValueError, TypeError):
             flash('Check your contact details, service, future date and consent.', 'error')
-            return render_template('book.html', services=SERVICES, values=request.form, terms=terms), 400
-        db.session.add(BookingRequest(institution_id=institution.id, name=name, email=email,
-            phone=phone, service=service, preferred_at=preferred, consent_at=utcnow()))
-        db.session.commit()
+            return render_template('book.html', services=SERVICES, values=request.form, terms=terms,
+                                   submission_key=form_key()), 400
+        if claim_submission(institution.id, 'enquiry', None, name, email, phone, service, preferred.isoformat()):
+            booking = BookingRequest(institution_id=institution.id, name=name, email=email,
+                phone=phone, service=service, preferred_at=preferred, consent_at=utcnow())
+            db.session.add(booking)
+            if intake_enabled():
+                db.session.flush()
+                db.session.add(IntakeCase(request_id=booking.id, institution_id=institution.id))
+            db.session.commit()
         flash('Request received. This is not a confirmed appointment; the practice will contact you.', 'success')
         return redirect(url_for('med.book'))
-    return render_template('book.html', services=SERVICES, values={}, terms=terms)
+    return render_template('book.html', services=SERVICES, values={}, terms=terms, submission_key=form_key())

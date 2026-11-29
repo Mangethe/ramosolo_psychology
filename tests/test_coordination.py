@@ -47,6 +47,74 @@ def referral_action(env,row,role='dr',**data):
     return as_user(env,role).post(f'/med/referrals/{row.id}',data=dict(version=row.version,**data))
 
 
+def test_owned_followup_requires_plan_and_audits_single_acknowledgement_and_escalation(env):
+    env[0].config['OWNED_FOLLOWUP_ENABLED'] = True
+    assert new_referral(env, owner_id='')[0].status_code == 400
+    assert new_referral(env, due_at='')[0].status_code == 400
+    response, referral, _ = new_referral(env)
+    assert response.status_code == 302
+    before = referral.version
+    assert referral_action(env, referral, 'admin', action='acknowledge_work').status_code == 403
+    assert referral.version == before
+    assert referral_action(env, referral, action='acknowledge_work').status_code == 302
+    assert referral_action(env, referral, action='acknowledge_work').status_code == 409
+    assert referral.status == 'draft'
+    assert as_user(env, 'foreign').post(f'/med/referrals/{referral.id}', data={
+        'version': referral.version, 'action': 'acknowledge_work'}).status_code == 404
+
+    policy(env)
+    followup = discharged(env)
+    assert plan_discharge(env, followup).status_code == 302
+    path = f'/med/admissions/{env[4].id}/follow-up'
+    nurse = as_user(env, 'nurse')
+    assert nurse.post(path, data={'version': followup.version, 'action': 'acknowledge_work'}).status_code == 302
+    assert nurse.post(path, data={'version': followup.version, 'action': 'escalate'}).status_code == 302
+    assert nurse.post(path, data={'version': followup.version, 'action': 'escalate'}).status_code == 409
+    events = db.session.scalars(select(CoordinationHistory.action).where(
+        CoordinationHistory.source_type == 'discharge_followup',
+        CoordinationHistory.source_id == followup.id)).all()
+    assert events.count('acknowledge_work') == events.count('escalate') == 1
+    assert 'escalated' not in events
+
+
+def test_closed_review_cannot_be_reanimated_by_stale_form(env):
+    env[0].config['OWNED_FOLLOWUP_ENABLED'] = True
+    plan = approve(env)
+    review = db.session.scalar(select(CareReview))
+    path = f'/med/care-plans/{plan.id}/review'
+    data = {'review_id': review.id, 'version': review.version, 'action': 'cancel',
+            'cancellation_category': 'entered_in_error'}
+    assert as_user(env, 'admin').post(path, data=data).status_code == 403
+    doctor = as_user(env, 'dr')
+    assert doctor.post(path, data=data).status_code == 302
+    assert doctor.post(path, data=data).status_code == 409
+    assert doctor.post(path, data={**data, 'action': 'assign'}).status_code == 409
+    assert doctor.get(path).status_code == 200
+    assert review.status == 'cancelled'
+    assert db.session.scalar(select(func.count(CareReview.id))) == 1
+    assert db.session.scalar(select(CoordinationHistory.outcome_code).where(
+        CoordinationHistory.source_type == 'care_review', CoordinationHistory.source_id == review.id,
+        CoordinationHistory.action == 'cancel')) == 'entered_in_error'
+
+
+@pytest.mark.parametrize(('role', 'expected', 'withheld'), [
+    ('dr', 'Due care-plan reviews', 'Operational exceptions'),
+    ('nurse', 'Assigned discharge handovers', 'Pending reschedule proposals'),
+    ('dr_assist', 'Pending reschedule proposals', 'Due care-plan reviews'),
+    ('admin', 'Operational exceptions', 'Assigned care-plan reviews'),
+    ('patient', 'My agreed actions', 'Operational exceptions'),
+])
+def test_owned_followup_dashboard_scope(env, role, expected, withheld):
+    env[0].config['OWNED_FOLLOWUP_ENABLED'] = True
+    new_referral(env, requested_action='SYNTHETIC Referrals detail stays off dashboard')
+    response = as_user(env, role).get('/med')
+    assert response.status_code == 200
+    assert expected.encode() in response.data
+    assert withheld.encode() not in response.data
+    assert b'FOREIGN PRIVATE PATIENT' not in response.data
+    assert b'SYNTHETIC Referrals detail' not in response.data
+
+
 def test_actual_discharge_without_planning_remains_possible_and_actionable(env):
     row=discharged(env)
     assert env[4].discharged_at and not row.planning_complete and row.owner_id is None and row.due_at is None

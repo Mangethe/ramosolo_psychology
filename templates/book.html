@@ -22,6 +22,7 @@
   </section>
   <form method="post" class="panel form-grid">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% if submission_key %}<input type="hidden" name="submission_key" value="{{ submission_key }}">{% endif %}
     <label>Your full name<input name="full_name" autocomplete="name" required maxlength="120" value="{{ values.get('full_name','') }}"></label>
     <label>Your email address<input type="email" name="email" autocomplete="email" required maxlength="254" value="{{ values.get('email','') }}"></label>
     <label>Your phone number<input type="tel" name="phone" autocomplete="tel" required maxlength="40" value="{{ values.get('phone','') }}"></label>

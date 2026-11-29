@@ -108,6 +108,9 @@ def toggle_member(member_id):
 @bp.get('/admin/requests')
 @require_roles('admin')
 def requests_queue():
+    from intake_services import enabled as intake_enabled
+    if intake_enabled():
+        return redirect(url_for('med.intake_queue'))
     rows = list(db.session.scalars(select(BookingRequest).where(
         BookingRequest.institution_id == g.membership.institution_id).order_by(BookingRequest.id.desc())))
     return render_template('appointments/requests.html', requests=rows)
@@ -120,6 +123,9 @@ def review_request(request_id):
         BookingRequest.institution_id == g.membership.institution_id))
     if not row:
         abort(404)
+    from intake_services import enabled as intake_enabled
+    if intake_enabled():
+        return redirect(url_for('med.intake_detail', request_id=row.id), code=303)
     row.status = 'reviewed'
     audit('review', 'booking_request', row.id)
     db.session.commit()
