@@ -6,19 +6,28 @@ services:
     name: ramosolo-staging
     runtime: python
     plan: free
+    branch: deploy/render-staging
     buildCommand: python -m pip install --disable-pip-version-check -r requirements.txt
-    startCommand: waitress-serve --listen=0.0.0.0:$PORT --call wsgi:create_production_app
-    autoDeploy: false
-    healthCheckPath: /
+    startCommand: >-
+      waitress-serve --listen=0.0.0.0:$PORT --trusted-proxy=*
+      --trusted-proxy-count=1 --trusted-proxy-headers="x-forwarded-for x-forwarded-proto"
+      --call wsgi:create_production_app
+    autoDeployTrigger: "off"
     envVars:
       - key: APP_ENV
         value: production
+      - key: RAMOSOLO_STAGING
+        value: "1"
+      - key: FLASK_SKIP_DOTENV
+        value: "1"
+      - key: PYTHON_DOTENV_DISABLED
+        value: "1"
       - key: FLASK_DEBUG
         value: "0"
       - key: DB_SCHEMA
         value: ramosolo
       - key: APP_TRUSTED_PROXY_HOPS
-        value: "1"
+        value: "0"
       - key: AUTH_REQUIRE_STAFF_MFA
         value: "1"
       - key: AUTH_SSO_ENABLED
@@ -50,6 +59,10 @@ services:
       - key: AUTH_MFA_KEY
         sync: false
       - key: DATABASE_URL
+        sync: false
+      - key: STAGING_SUPABASE_PROJECT_REF
+        sync: false
+      - key: PRACTICE_SUPABASE_PROJECT_REF
         sync: false
       - key: APP_TRUSTED_HOSTS
         sync: false

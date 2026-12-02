@@ -26,7 +26,7 @@ def postgres_schema_on_begin(connection, schema):
 
 
 def create_app(test_config=None):
-    if os.getenv('APP_ENV') != 'production':
+    if os.getenv('APP_ENV') != 'production' and os.getenv('RAMOSOLO_STAGING') != '1':
         load_dotenv()
     app = SecureFlask(__name__)
     app.config.update(settings())
@@ -53,6 +53,7 @@ def create_app(test_config=None):
     login_manager.login_view = 'auth.login'
     login_manager.login_message = 'Please sign in to access your portal.'
     configure_security(app)
+    app.jinja_env.globals['staging_notice'] = app.config['RAMOSOLO_STAGING']
     csrf.init_app(app)
     # Forwarded headers are trusted only when the operator explicitly configures
     # the exact proxy count AND prevents direct access to the backend listener.
@@ -141,6 +142,9 @@ def create_app(test_config=None):
                 '<p>If you were submitting a request, do not assume it was saved. '
                 'Confirm with the practice before submitting again.</p>'
                 '<p><a href="/">Return to the practice website</a></p></main></body></html>')
+        if app.config['RAMOSOLO_STAGING']:
+            notice = app.jinja_env.get_template('partials/_staging_notice.html').render()
+            body = body.replace('<main>', '<main>' + notice, 1)
         return body, 503, {'Content-Type': 'text/html; charset=utf-8', 'Retry-After': '60'}
 
     def portal_error(error):

@@ -72,6 +72,7 @@ label.checkbox{display:flex;align-items:start;gap:10px;font-weight:400;flex-wrap
 input[type=checkbox]{width:17px;height:17px;accent-color:var(--green)}
 .notice{background:var(--sage);border:1px solid #becfbe;border-radius:6px;padding:13px 18px;margin-bottom:20px}
 .notice.error{color:#873a30;background:#fff1eb;border-color:#e4c3b9}
+.staging-notice{margin:1rem 0;padding:.55rem .9rem;border:1px solid #b77931;border-radius:6px;color:#542c00;background:#fff0d6;font-weight:650}
 .login-layout{display:grid;grid-template-columns:1fr 1fr;gap:100px;padding:60px 35px 80px;align-items:center}
 .login-layout h1{font-size:3.8rem}
 .login-panel{padding:40px}
