@@ -12,6 +12,7 @@
   <a class="skip" href="#main">Skip to content</a>
   {% set shell='public' %}{% include 'partials/_navbar.html' %}
   <main id="main" class="public-main" tabindex="-1">
+    {% include 'partials/_staging_notice.html' %}
     {% include 'partials/flashes.html' %}{% block content %}{% endblock %}
     {% if not current_user.is_authenticated and request.endpoint in ('med.home', 'med.inpatient') %}
       {% include 'partials/_general_questions.html' %}

@@ -7,8 +7,25 @@ from sqlalchemy.exc import ArgumentError
 from booking_terms import approved_booking_terms
 
 
+def validate_staging_database(url):
+    staging_ref = os.getenv('STAGING_SUPABASE_PROJECT_REF', '')
+    practice_ref = os.getenv('PRACTICE_SUPABASE_PROJECT_REF', '')
+    if (not re.fullmatch(r'[a-z0-9]{20}', staging_ref)
+            or not re.fullmatch(r'[a-z0-9]{20}', practice_ref)
+            or staging_ref == practice_ref):
+        raise RuntimeError('Configure distinct Supabase staging and practice project references.')
+    if (url.drivername != 'postgresql+psycopg' or url.database != 'postgres'
+            or not re.fullmatch(r'aws-[0-9]+-[a-z0-9-]+\.pooler\.supabase\.com', url.host or '')
+            or url.port != 5432 or url.username != f'ramosolo_staging_web.{staging_ref}'
+            or not url.password or set(url.query) != {'sslmode', 'sslrootcert'}
+            or url.query['sslmode'] != 'verify-full'
+            or not isinstance(url.query['sslrootcert'], str) or not url.query['sslrootcert']):
+        raise RuntimeError('Use the restricted staging session-pooler DATABASE_URL with verified TLS.')
+
+
 def settings():
     production = os.getenv('APP_ENV') == 'production'
+    staging = os.getenv('RAMOSOLO_STAGING') == '1'
     secret = os.getenv('FLASK_SECRET_KEY')
     public_institution = os.getenv('PUBLIC_INSTITUTION_ID', '').strip()
     if public_institution and not re.fullmatch(r'[1-9][0-9]{0,8}', public_institution):
@@ -16,9 +33,10 @@ def settings():
     public_institution_id = int(public_institution) if public_institution else None
     # Both names are documented by the protected Supabase workflow. An empty
     # DATABASE_URL must not hide a configured SUPABASE_DB_URL.
-    url = (os.getenv('DATABASE_URL', '').strip()
-           or os.getenv('SUPABASE_DB_URL', '').strip()
-           or 'sqlite:///ramosolo.db')
+    url = os.getenv('DATABASE_URL', '').strip()
+    if staging and (not production or not url or not public_institution_id):
+        raise RuntimeError('Staging requires production settings, DATABASE_URL and PUBLIC_INSTITUTION_ID.')
+    url = url or os.getenv('SUPABASE_DB_URL', '').strip() or 'sqlite:///ramosolo.db'
     if url.startswith('postgres://'):
         url = url.replace('postgres://', 'postgresql+psycopg://', 1)
     elif url.startswith('postgresql://'):
@@ -27,6 +45,8 @@ def settings():
         parsed_url=make_url(url)
     except (ArgumentError,ValueError):
         raise RuntimeError('Invalid server-side database configuration.') from None
+    if staging:
+        validate_staging_database(parsed_url)
     # The deployed private schema was intentionally renamed to ramosolo.
     # Explicit schema names still support historical/local installations.
     schema = os.getenv('DB_SCHEMA', 'ramosolo').strip()
@@ -51,6 +71,7 @@ def settings():
         if production and parsed_url.query.get('sslmode') != 'verify-full':
             raise RuntimeError('Production database connections require sslmode=verify-full.')
     return dict(SECRET_KEY=secret or secrets.token_hex(32),
+        RAMOSOLO_STAGING=staging,
         PUBLIC_INSTITUTION_ID=public_institution_id,
         PATIENT_INTAKE_ENABLED=os.getenv('PATIENT_INTAKE_ENABLED', '0') == '1',
         CLINICAL_INTEGRITY_ENABLED=os.getenv('CLINICAL_INTEGRITY_ENABLED', '0') == '1',

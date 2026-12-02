@@ -109,7 +109,17 @@ def register_commands(app):
                     inspector = inspect(connection)
                     existing = set(inspector.get_table_names(schema=schema))
                     missing = []
+                    optional = {}
+                    if current_app.config['RAMOSOLO_STAGING']:
+                        from models import ClinicalWorkflow, IntakeCase, IntakeSubmission
+                        optional = {
+                            ClinicalWorkflow.__tablename__: 'CLINICAL_INTEGRITY_ENABLED',
+                            IntakeCase.__tablename__: 'PATIENT_INTAKE_ENABLED',
+                            IntakeSubmission.__tablename__: 'PATIENT_INTAKE_ENABLED',
+                        }
                     for table in db.metadata.sorted_tables:
+                        if table.name in optional and not current_app.config[optional[table.name]]:
+                            continue
                         if table.name not in existing:
                             missing.append(table.name + ' (table)')
                             continue

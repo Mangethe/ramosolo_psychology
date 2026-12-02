@@ -1,0 +1,72 @@
+# Render Blueprint for an explicitly manual, Free-tier staging web service.
+# Set the secret values in Render Dashboard after creating a separate Supabase
+# staging project. Do not add a database, worker, cron job or paid instance here.
+services:
+  - type: web
+    name: ramosolo-staging
+    runtime: python
+    plan: free
+    branch: deploy/render-staging
+    buildCommand: python -m pip install --disable-pip-version-check -r requirements.txt
+    startCommand: >-
+      waitress-serve --listen=0.0.0.0:$PORT --trusted-proxy=*
+      --trusted-proxy-count=1 --trusted-proxy-headers="x-forwarded-for x-forwarded-proto"
+      --call wsgi:create_production_app
+    autoDeployTrigger: "off"
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: RAMOSOLO_STAGING
+        value: "1"
+      - key: FLASK_SKIP_DOTENV
+        value: "1"
+      - key: PYTHON_DOTENV_DISABLED
+        value: "1"
+      - key: FLASK_DEBUG
+        value: "0"
+      - key: DB_SCHEMA
+        value: ramosolo
+      - key: APP_TRUSTED_PROXY_HOPS
+        value: "0"
+      - key: AUTH_REQUIRE_STAFF_MFA
+        value: "1"
+      - key: AUTH_SSO_ENABLED
+        value: "0"
+      - key: PATIENT_INTAKE_ENABLED
+        value: "0"
+      - key: CLINICAL_INTEGRITY_ENABLED
+        value: "0"
+      - key: OWNED_FOLLOWUP_ENABLED
+        value: "0"
+      - key: MAIL_PROVIDER
+        value: fake
+      - key: MAIL_LIVE_ENABLED
+        value: "0"
+      - key: GMAIL_DAILY_LIMIT
+        value: "0"
+      - key: APPOINTMENT_EMAIL_ENABLED
+        value: "0"
+      - key: SMS_PROVIDER
+        value: disabled
+      - key: SMS_POLICY_APPROVED
+        value: "0"
+      - key: SMS_DAILY_MAX
+        value: "0"
+      - key: FLASK_SECRET_KEY
+        generateValue: true
+      - key: AUTH_VERIFICATION_KEY
+        generateValue: true
+      - key: AUTH_MFA_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: STAGING_SUPABASE_PROJECT_REF
+        sync: false
+      - key: PRACTICE_SUPABASE_PROJECT_REF
+        sync: false
+      - key: APP_TRUSTED_HOSTS
+        sync: false
+      - key: AUTH_PUBLIC_URL
+        sync: false
+      - key: PUBLIC_INSTITUTION_ID
+        sync: false

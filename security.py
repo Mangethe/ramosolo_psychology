@@ -44,6 +44,14 @@ def configure_security(app):
             raise RuntimeError('Production debugging and exception propagation must be disabled.')
         if not app.config.get('TRUSTED_HOSTS'):
             raise RuntimeError('Configure APP_TRUSTED_HOSTS before production use.')
+        if app.config['RAMOSOLO_STAGING']:
+            from cryptography.fernet import Fernet
+            try:
+                Fernet(app.config['AUTH_MFA_KEY'] or '')
+            except (TypeError, ValueError):
+                raise RuntimeError('Configure a valid AUTH_MFA_KEY for staging staff.') from None
+            if not app.config['AUTH_VERIFICATION_KEY']:
+                raise RuntimeError('Configure AUTH_VERIFICATION_KEY for staging.')
         from security_email import trusted_origin
         try:
             public_url = trusted_origin(app.config['AUTH_PUBLIC_URL'], https_only=True)
@@ -98,6 +106,8 @@ def configure_security(app):
             "object-src 'none'; frame-src 'none'; worker-src 'none'; "
             "form-action 'self'; frame-ancestors 'none'; base-uri 'self'")
         response.headers['Permissions-Policy']='camera=(), microphone=(), geolocation=(), payment=(), usb=()'
+        if app.config['RAMOSOLO_STAGING']:
+            response.headers['X-Robots-Tag'] = 'noindex, nofollow'
         if app.config['PRODUCTION'] and request.is_secure:
             response.headers['Strict-Transport-Security']='max-age=31536000'
         return response
