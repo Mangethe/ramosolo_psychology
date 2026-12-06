@@ -1,5 +1,5 @@
 from datetime import datetime, time, timedelta, timezone
-from flask import render_template, request, redirect, url_for, flash, g, abort
+from flask import render_template, request, redirect, url_for, flash, g, abort, current_app
 from flask_login import current_user, login_required
 from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
@@ -78,11 +78,13 @@ def dashboard():
     titles = {'dr': 'Your practice, at a glance', 'nurse': 'Your care dashboard',
               'dr_assist': 'Keep the day running smoothly', 'admin': 'Your practice overview',
               'patient': 'A little clarity for your next step'}
+    from dashboard_overview import dashboard_details
+    details = dashboard_details() if current_app.config['PATIENT_OVERVIEW_ENABLED'] else {}
     return render_template('medical/dashboard.html', stats=stats, appointments=appointments,
         next_appointment=next_appointment, title=titles[g.membership.role], now=now, task_links=next_actions(),
         periods=DASHBOARD_PERIODS, period=period, selected_day=days[selected] if selected is not None else None,
         chart=chart, chart_max=max(1, max(count for _, count in chart)), chart_total=sum(counts.values()),
-        list_total=counts.get(selected, 0) if selected is not None else sum(counts.values()))
+        list_total=counts.get(selected, 0) if selected is not None else sum(counts.values()), **details)
 
 
 @bp.get('/med/patients')

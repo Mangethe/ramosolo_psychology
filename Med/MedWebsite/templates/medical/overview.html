@@ -1,0 +1,115 @@
+{% extends 'portal.html' %}
+{% block title %}Care overview{% endblock %}
+{% macro select_options(choices) -%}
+  {% for key, label in choices.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+{%- endmacro %}
+{% macro token() -%}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{%- endmacro %}
+{% block content %}
+<h1>{{ patient.name }}</h1>
+<nav aria-label="Patient records">
+  <a href="{{ url_for('documents.index', patient_id=patient.id) }}">Documents</a>
+  {% if membership.role == 'patient' or can_patient(patient.id, 'medications') %}
+  <a href="{{ url_for('med.medications', patient_id=patient.id) }}">Medication record</a>{% endif %}
+  <a href="{{ url_for('med.resources') }}">Resource library</a>
+</nav>
+{% if profile and profile.preferred_name %}<p>Preferred name · {{ profile.preferred_name }}</p>{% endif %}
+{% if profile and (profile.first_names or profile.surname) %}
+<p>{{ profile.first_names or '' }} {{ profile.surname or '' }}</p>
+{% endif %}
+{% if membership.role != 'patient' %}
+<p>{{ patient.email or 'No email supplied' }} · {{ patient.phone or 'No phone supplied' }}</p>
+{% endif %}
+{% if id_suffix %}
+<section class="panel"><h2>Identification</h2><p>•••• {{ id_suffix }}</p>
+  {% if can_patient(patient.id, 'identification') %}
+  <form method="post" action="{{ url_for('med.view_identification', patient_id=patient.id) }}">
+    {{ token() }}<button class="button outline">View full identification</button>
+  </form>{% endif %}
+</section>
+{% endif %}
+{% if membership.role == 'dr' %}
+<details class="panel"><summary>Record or replace identification</summary>
+  <form class="form-grid" method="post" action="{{ url_for('med.update_identification', patient_id=patient.id) }}">
+    {{ token() }}<label>Identity or passport number<input name="identification_value" autocomplete="off" minlength="5" maxlength="40" required></label>
+    <button class="button">Save identification</button>
+  </form>
+</details>
+{% endif %}
+{% if membership.role in ('dr', 'admin', 'dr_assist') %}
+<details class="panel"><summary>Names and medical-aid details</summary>
+<form class="form-grid" method="post" action="{{ url_for('med.update_profile', patient_id=patient.id) }}">
+  {{ token() }}
+  {% for key, label, limit in [('first_names', 'First names', 120), ('surname', 'Surname', 120),
+    ('preferred_name', 'Preferred name', 120), ('aid_scheme', 'Medical-aid scheme', 120),
+    ('aid_plan', 'Medical-aid plan', 120), ('aid_membership', 'Medical-aid membership number', 80)] %}
+  <label>{{ label }}<input name="{{ key }}" maxlength="{{ limit }}" value="{{ (profile|attr(key) or '') if profile else '' }}"></label>
+  {% endfor %}
+  <button class="button">Save details</button>
+</form>
+</details>
+{% endif %}
+{% include 'medical/_overview_summary.html' %}
+{% if membership.role == 'dr' %}
+<section class="panel">
+  <h2>Manage diagnosis releases</h2>
+  <p>Enter patient-facing wording for each diagnosis you choose to release.</p>
+  <p><a href="{{ url_for('med.clinical_records', patient_id=patient.id, kind='diagnoses') }}">Clinician-recorded diagnoses</a></p>
+  {% for record in records %}
+  <details><summary>Diagnosis record {{ record.id }} · {{ record.created_at|localtime }}</summary>
+    <p>{{ record.content }}</p>
+    <form class="form-grid" method="post" action="{{ url_for('med.review_diagnosis', patient_id=patient.id, record_id=record.id) }}">
+      {{ token() }}
+      <label>Status<select name="status"><option value="active">Active</option><option value="resolved">Resolved</option><option value="entered_in_error">Entered in error</option></select></label>
+      <label>Patient-facing wording<input name="release_text" maxlength="240"></label>
+      <button class="button" name="action" value="withhold">Save as withheld</button>
+      <button class="button outline" name="action" value="release">Release to patient</button>
+    </form>
+    {% for review in reviews if review.record_id == record.id %}
+    <p>{{ review.created_at|localtime }} · {{ review.status|replace('_', ' ') }} · {{ 'Released' if review.release_text else 'Withheld' }}</p>
+    {% endfor %}
+  </details>
+  {% else %}<p>No clinician-recorded diagnoses.</p>{% endfor %}
+</section>
+<section class="panel">
+  <h2>Appointment classifications</h2>
+  <p><a href="{{ url_for('med.external_practitioners', patient_id=patient.id) }}">Manage external practitioner references</a></p>
+  {% if internal %}<form method="post" class="form-grid" action="{{ url_for('med.classify_appointment', patient_id=patient.id) }}">
+    {{ token() }}
+    <label>Internal appointment<select name="appointment_id">{% for row in internal %}<option value="{{ row.id }}">{{ row.starts_at|localtime }} · {{ row.service }}</option>{% endfor %}</select></label>
+    <label>Discipline<select name="discipline">{{ select_options(disciplines) }}</select></label>
+    <label>Format<select name="visit_format">{{ select_options(formats) }}</select></label>
+    <button class="button">Save classification</button>
+  </form>{% endif %}
+</section>
+{% endif %}
+{% if team and membership.role in ('patient', 'dr') %}
+<section class="panel">
+  <h2>{{ 'Report an external visit' if membership.role == 'patient' else 'Record an external visit' }}</h2>
+  <form method="post" class="form-grid" action="{{ url_for('med.record_external_visit', patient_id=patient.id) }}">
+    {{ token() }}
+    <label>Practitioner<select name="practitioner_id">{% for practitioner, _ in team %}<option value="{{ practitioner.id }}">{{ practitioner.name }}</option>{% endfor %}</select></label>
+    <label>Date and time (SAST)<input type="datetime-local" name="starts_at" required></label>
+    <label>Format<select name="visit_format">{{ select_options(formats) }}</select></label>
+    {% if membership.role == 'dr' %}
+    <label>Source<select name="source"><option value="patient_reported">Patient-reported</option><option value="practice_confirmed">Practice-confirmed</option></select></label>
+    <label>Practice-confirmed status<select name="status"><option value="scheduled">Confirmed</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option><option value="no_show">Did not attend</option></select></label>
+    {% endif %}
+    <button class="button">Record visit</button>
+  </form>
+  {% for row in external_bookings %}
+  <details><summary>Update {{ team_names[row.practitioner_id] }} · {{ row.starts_at|localtime }} · {{ row.status }}</summary>
+    <form method="post" class="form-grid" action="{{ url_for('med.record_external_visit', patient_id=patient.id) }}">
+      {{ token() }}
+      <input type="hidden" name="visit_id" value="{{ row.id }}">
+      <input type="hidden" name="practitioner_id" value="{{ row.practitioner_id }}">
+      <input type="hidden" name="source" value="practice_confirmed">
+      <label>Date and time (SAST)<input type="datetime-local" name="starts_at" value="{{ row.starts_at|localtime('%Y-%m-%dT%H:%M') }}" required></label>
+      <label>Format<select name="visit_format">{% for key, label in formats.items() %}<option value="{{ key }}"{% if key == row.visit_format %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label>Status<select name="status">{% for key, label in [('scheduled','Confirmed'),('completed','Completed'),('cancelled','Cancelled'),('no_show','Did not attend')] %}<option value="{{ key }}"{% if key == row.status %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <button class="button">Save visit</button>
+    </form>
+  </details>
+  {% endfor %}
+</section>
+{% endif %}
+{% endblock %}

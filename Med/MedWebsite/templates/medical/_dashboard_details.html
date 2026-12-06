@@ -1,0 +1,58 @@
+{% if patient %}
+{% from 'medical/_medication_table.html' import table as medication_table %}
+<section class="panel"><h2>{{ profile.preferred_name if profile and profile.preferred_name else patient.name }}</h2>
+  <p><a href="{{ url_for('med.overview', patient_id=patient.id) }}">Open care overview</a> · <a href="{{ url_for('med.medications', patient_id=patient.id) }}">Medication history</a> · <a href="{{ url_for('med.resources') }}">Resource library</a></p>
+</section>
+{% include 'medical/_overview_summary.html' %}
+<section class="panel"><h2>Medication</h2>{{ medication_table(medication_current, 'Latest medication entries', patient, prescription_links, prescription_versions) }}</section>
+<section class="panel"><h2>Released documents</h2>
+  <ul>{% for document in released_documents %}<li><a href="{{ url_for('documents.preview', patient_id=patient.id, document_id=document.id) }}">{{ document.title }}</a> · {{ categories[document.category] }} · v{{ document.version }}</li>
+  {% else %}<li>No documents released.</li>{% endfor %}</ul>
+  <a href="{{ url_for('documents.index', patient_id=patient.id) }}">View documents</a>
+</section>
+{% elif assigned_patients is defined %}
+<section class="panel" id="assigned-patients">
+  <h2>Assigned patients</h2>
+  <form method="get" class="form-grid" action="{{ url_for('med.dashboard', _anchor='assigned-patients') }}">
+    <label>Search assigned patients<input type="search" name="patient_query" value="{{ patient_query }}" maxlength="100"></label>
+    <button class="button outline">Search</button>
+  </form>
+  {% if assigned_patients %}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Assigned patients"><table>
+    <caption>Patient contacts and administrative documents</caption>
+    <thead><tr><th scope="col">Patient</th><th scope="col">Contact</th><th scope="col">Medical aid</th><th scope="col">Documents ready</th></tr></thead>
+    <tbody>{% for row in assigned_patients %}<tr>
+      <th scope="row"><a href="{{ url_for('med.overview', patient_id=row.id) }}">{{ row.name }}</a></th>
+      <td>{{ row.email or '—' }}<br>{{ row.phone or '—' }}</td>
+      <td>{{ aid[row.id].aid_scheme or '—' if row.id in aid else '—' }}{% if row.id in aid and aid[row.id].aid_plan %} · {{ aid[row.id].aid_plan }}{% endif %}</td>
+      <td><a href="{{ url_for('documents.index', patient_id=row.id) }}">{{ document_counts.get(row.id, 0) }} of {{ required_documents }}</a></td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p>No assigned patients match this search.</p>{% endif %}
+  <nav aria-label="Assigned patient pages">
+    {% if patient_page > 1 %}<a href="{{ url_for('med.dashboard', patient_query=patient_query, patient_page=patient_page-1, _anchor='assigned-patients') }}">Previous page</a>{% endif %}
+    {% if patient_more %}<a href="{{ url_for('med.dashboard', patient_query=patient_query, patient_page=patient_page+1, _anchor='assigned-patients') }}">Next page</a>{% endif %}
+  </nav>
+</section>
+{% elif admin_documents is defined %}
+<section class="panel">
+  <h2>Administrative document completeness</h2>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Administrative document completeness"><table>
+    <thead><tr><th scope="col">Category</th><th scope="col">Patients with an approved copy</th></tr></thead>
+    <tbody>{% for category, count in admin_documents %}<tr><th scope="row">{{ category }}</th><td>{{ count }} of {{ stats.total }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+<section class="panel">
+  <h2>Booking requests</h2>
+  {% if booking_counts %}<dl>{% for state, count in booking_counts %}<dt>{{ state|replace('_', ' ')|capitalize }}</dt><dd>{{ count }}</dd>{% endfor %}</dl>
+  {% else %}<p>No booking requests recorded.</p>{% endif %}
+  <p><a href="{{ url_for('med.admissions') }}">View admissions</a></p>
+</section>
+<section class="panel">
+  <h2>Financial summary</h2>
+  {% if finance %}<div class="table-wrap" tabindex="0" role="region" aria-label="Financial summary"><table>
+    <thead><tr><th scope="col">Currency</th><th scope="col">Invoices</th><th scope="col">Billed</th><th scope="col">Net recorded payments</th></tr></thead>
+    <tbody>{% for row in finance %}<tr><th scope="row">{{ row.currency }}</th><td>{{ row.invoice_count }}</td><td>{{ '%.2f'|format(row.billed_total) }}</td><td>{{ '%.2f'|format(row.net_paid) }}</td></tr>{% endfor %}</tbody>
+  </table></div>{% elif finance is none %}<p>Financial summaries are unavailable in this workspace.</p>{% else %}<p>No financial entries recorded.</p>{% endif %}
+</section>
+{% endif %}

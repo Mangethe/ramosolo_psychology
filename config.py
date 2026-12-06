@@ -52,6 +52,12 @@ def settings():
             raise RuntimeError('Production database connections require sslmode=verify-full.')
     return dict(SECRET_KEY=secret or secrets.token_hex(32),
         PUBLIC_INSTITUTION_ID=public_institution_id,
+        PATIENT_OVERVIEW_ENABLED=os.getenv('PATIENT_OVERVIEW_ENABLED', '0') == '1',
+        MEDICAL_FINANCIAL_SUMMARY_ENABLED=os.getenv('MEDICAL_FINANCIAL_SUMMARY_ENABLED', '0') == '1',
+        DOCUMENT_UPLOADS_ENABLED=os.getenv('DOCUMENT_UPLOADS_ENABLED', '0') == '1',
+        DOCUMENT_STORAGE_PROJECT=os.getenv('DOCUMENT_STORAGE_PROJECT'),
+        DOCUMENT_STORAGE_BUCKET=os.getenv('DOCUMENT_STORAGE_BUCKET'),
+        DOCUMENT_STORAGE_KEY=os.getenv('DOCUMENT_STORAGE_KEY'),
         PATIENT_INTAKE_ENABLED=os.getenv('PATIENT_INTAKE_ENABLED', '0') == '1',
         CLINICAL_INTEGRITY_ENABLED=os.getenv('CLINICAL_INTEGRITY_ENABLED', '0') == '1',
         OWNED_FOLLOWUP_ENABLED=os.getenv('OWNED_FOLLOWUP_ENABLED', '0') == '1',

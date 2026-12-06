@@ -10,7 +10,7 @@ class PatientPermission(db.Model):
     """Explicit, revocable, clinician-issued access; never inferred from admin status."""
     __tablename__ = 'patient_permissions'
     __table_args__ = (db.UniqueConstraint('patient_id', 'membership_id', 'permission'),
-        db.CheckConstraint("permission IN ('care_plan','clinical_events','patient_concerns','diagnoses','clinical_notes','psychotherapy_notes','observations','external_practitioners','export')"))
+        db.CheckConstraint("permission IN ('care_plan','clinical_events','patient_concerns','diagnoses','clinical_notes','psychotherapy_notes','observations','external_practitioners','export','clinical_documents','medications','identification')"))
     id = db.Column(db.Integer, primary_key=True)
     institution_id = db.Column(db.Integer, db.ForeignKey('institutions.id'), nullable=False)
     patient_id = db.Column(db.Integer, db.ForeignKey('patients.id'), nullable=False, index=True)
