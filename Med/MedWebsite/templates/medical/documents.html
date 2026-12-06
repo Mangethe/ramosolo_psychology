@@ -1,0 +1,68 @@
+{% extends 'portal.html' %}
+{% block title %}Documents{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('med.overview', patient_id=patient.id) }}">Care overview</a></p>
+<h1>Documents · {{ patient.name }}</h1>
+<form method="get" class="form-grid">
+  <label>Category<select name="category"><option value="">All authorised categories</option>
+    {% for key, label in categories.items() if key in filters %}<option value="{{ key }}"{% if key == category %} selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select></label>
+  <button class="button outline">Filter</button>
+</form>
+{% if documents %}
+<div class="table-wrap" tabindex="0" role="region" aria-label="Document versions"><table>
+  <caption>Document versions</caption>
+  <thead><tr><th scope="col">Title</th><th scope="col">Category</th><th scope="col">Document date</th><th scope="col">Version</th><th scope="col">Status and actions</th></tr></thead>
+  <tbody>{% for row in documents %}<tr>
+    <th scope="row">{{ row.title }}</th><td>{{ categories[row.category] }}</td>
+    <td>{{ row.document_date.strftime('%d %b %Y') }}</td><td>{{ row.version }}</td>
+    <td>
+      {% if membership.role != 'patient' %}
+      {{ row.storage_status|capitalize }} · {{ row.scan_status|capitalize }} scan · {{ row.review_status|capitalize }} review{% if row.released %} · Released{% endif %}
+      {% endif %}
+      {% if row.storage_status == 'stored' and row.scan_status == 'clean' and row.review_status == 'approved' %}
+      <a href="{{ url_for('documents.preview', patient_id=patient.id, document_id=row.id) }}">Preview</a>
+      <a href="{{ url_for('documents.download', patient_id=patient.id, document_id=row.id) }}">Download</a>
+      {% endif %}
+      {% if row.category in manageable %}
+      {% if row.storage_status in ('uploading', 'failed') %}
+      <form method="post" action="{{ url_for('documents.reconcile_upload', patient_id=patient.id, document_id=row.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button>Reconcile failed upload</button>
+      </form>
+      {% endif %}
+      {% if row.review_status in ('pending','approved') %}
+      <form method="post" action="{{ url_for('documents.review', patient_id=patient.id, document_id=row.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if scanner and row.review_status == 'pending' and row.scan_status == 'pending' and row.storage_status == 'stored' %}<button name="action" value="scan">Scan</button>{% endif %}
+        {% if row.review_status == 'pending' and row.scan_status == 'clean' and row.storage_status == 'stored' %}<button name="action" value="approve">Approve</button>{% endif %}
+        {% if row.review_status == 'pending' %}<button name="action" value="reject">Reject</button>{% endif %}
+        {% if row.review_status == 'approved' %}
+          <button name="action" value="{{ 'withhold' if row.released else 'release' }}">{{ 'Withdraw patient release' if row.released else 'Release to patient' }}</button>
+          <button name="action" value="revoke">Revoke version</button>
+        {% endif %}
+      </form>
+      {% endif %}
+      {% endif %}
+    </td>
+  </tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<p>No documents match this view.</p>{% endif %}
+<nav aria-label="Document pages">
+  {% if page > 1 %}<a href="{{ url_for('documents.index', patient_id=patient.id, category=category, page=page-1) }}">Previous page</a>{% endif %}
+  {% if more %}<a href="{{ url_for('documents.index', patient_id=patient.id, category=category, page=page+1) }}">Next page</a>{% endif %}
+</nav>
+{% if writable %}
+<section class="panel"><h2>Upload a document</h2><p>PDF, JPEG or PNG, up to 2 MB. Files enter quarantine for scanning and review.</p>
+<form class="form-grid" method="post" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>Title<input name="title" maxlength="160" required></label>
+  <label>Document date<input type="date" name="document_date" required></label>
+  <label>Category<select name="category">{% for key, label in categories.items() if key in writable %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+  <label>Replace a version<select name="replacement_id"><option value="">New document</option>
+    {% for row in documents if row.category in writable %}<option value="{{ row.id }}">{{ row.title }} · {{ categories[row.category] }} · v{{ row.version }}</option>{% endfor %}
+  </select></label>
+  <label>File<input type="file" name="file" accept=".pdf,.jpeg,.jpg,.png" required></label>
+  <button class="button">Send for review</button>
+</form></section>
+{% endif %}
+{% endblock %}
