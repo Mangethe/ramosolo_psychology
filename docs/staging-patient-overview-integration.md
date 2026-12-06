@@ -69,7 +69,7 @@ were absent by design. They are outside this upgrade sequence.
 
    | Order | SQL file | SHA-256 of committed LF bytes |
    | --- | --- | --- |
-   | 1 | [Clinical integrity draft](../supabase/review/clinical_integrity_draft.sql) | `261d7f22b4ebb5bdf2231f2b10af8248a6fa6bb00dbcb1750a83907b42f4769` |
+   | 1 | [Clinical integrity draft](../supabase/review/clinical_integrity_draft.sql) | `261d7f22b4ebb5bdf2231f2b10af8248a6faf6bb00dbcb1750a83907b42f4769` |
    | 2 | [018 patient overview](../migrations/018_patient_overview_draft.sql) | `af56a92db7c386b0e5992742344db736000d403d3e7bbbbf61389dac340bc4a7` |
    | 3 | [019 private documents](../migrations/019_private_documents_draft.sql) | `05171b6c6ddd28d81b202f95182686c8c5d044c4bb8685ae454221a7450ad242` |
    | 4 | [020 medications and resources](../migrations/020_medications_resources_draft.sql) | `72a6a23faf888045ec2ec1604d3199f9f723ab35835387694aa490a43ed1a9b0` |
