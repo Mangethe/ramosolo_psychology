@@ -106,6 +106,7 @@ def create_app(test_config=None):
                     memberships=getattr(g, 'memberships', []), current_year=datetime.now().year,
                     can_patient=can_patient, capability=capability, official=OFFICIAL_LINKS,
                     practice_contact=CARD, sso_enabled=app.config['AUTH_SSO_ENABLED'],
+                    overview_enabled=app.config['PATIENT_OVERVIEW_ENABLED'],
                     intake_enabled=app.config['PATIENT_INTAKE_ENABLED'],
                     owned_followup_enabled=app.config['OWNED_FOLLOWUP_ENABLED'],
                     portal_page=page_identity(portal) if portal else None,
