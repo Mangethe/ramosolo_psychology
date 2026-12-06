@@ -12,6 +12,9 @@ READ_PERMISSIONS = {
     'clinical_notes': 'Clinical notes', 'psychotherapy_notes': 'Psychotherapy notes',
     'observations': 'Nursing observations', 'external_practitioners': 'External treating practitioners',
     'export': 'Patient-specific export authorization',
+    'clinical_documents': 'Clinical documents',
+    'medications': 'Medication history',
+    'identification': 'Full identification details and identity document',
 }
 ROLE_MATRIX = {
     'dr': {'operational', 'schedule', 'administrative_followup', 'admissions', 'operational_totals',
@@ -24,7 +27,8 @@ ROLE_MATRIX = {
 }
 DELEGABLE = {
     'admin': set(READ_PERMISSIONS),
-    'nurse': set(READ_PERMISSIONS) - {'psychotherapy_notes', 'export'},
+    'nurse': set(READ_PERMISSIONS) - {'psychotherapy_notes', 'export', 'identification'},
+    'dr_assist': {'identification'},
 }
 
 

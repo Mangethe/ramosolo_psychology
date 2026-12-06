@@ -1,0 +1,50 @@
+{% macro visit(item) -%}
+  {% if item %}{{ item.starts_at|localtime }} · {{ formats.get(item.visit_format, 'Format unrecorded') }} · {{ item.source }}{% else %}—{% endif %}
+{%- endmacro %}
+{% macro admission(row) -%}
+  {% if row %}{{ row.facility }} · Admitted {{ row.admitted_at|localtime }}{% if row.discharged_at %} · Discharged {{ row.discharged_at|localtime }}{% endif %}{% else %}None recorded{% endif %}
+{%- endmacro %}
+<section class="panel">
+  <h2>Care team and appointments</h2>
+  <p>Assigned clinician · {{ patient.doctor.name }}{% if membership.role == 'dr_assist' %} · {{ patient.doctor.email }}{% endif %}</p>
+  {% if assigned_nurses %}<ul>{% for nurse in assigned_nurses %}<li>{{ nurse.name }} · Nurse{% if membership.role == 'dr_assist' %} · {{ nurse.email }}{% endif %}</li>{% endfor %}</ul>{% endif %}
+  {% if team %}
+    <ul>{% for practitioner, discipline in team %}
+      <li>{{ practitioner.name }} · {{ disciplines[discipline] }}{% if practitioner.phone %} · {{ practitioner.phone }}{% endif %}{% if practitioner.email %} · {{ practitioner.email }}{% endif %}</li>
+    {% endfor %}</ul>
+  {% endif %}
+  {% if visits %}
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Appointments by discipline"><table>
+    <caption>Appointments by discipline, SAST</caption>
+    <thead><tr><th scope="col">Discipline</th><th scope="col">Last completed</th><th scope="col">Next confirmed</th></tr></thead>
+    <tbody>{% for discipline, items in visits.items() %}<tr>
+      <th scope="row">{{ disciplines.get(discipline, 'Discipline unrecorded') }}</th>
+      <td>{{ visit(items.get('completed')) }}</td><td>{{ visit(items.get('scheduled')) }}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<p>No completed or confirmed appointments recorded.</p>{% endif %}
+  {% if reports %}
+    <h3>Patient-reported external visits</h3>
+    <ul>{% for report in reports %}
+      <li>{{ team_names[report.practitioner_id] }} · {{ report.starts_at|localtime }} · {{ formats[report.visit_format] }}</li>
+    {% endfor %}</ul>
+  {% endif %}
+</section>
+{% if membership.role != 'dr_assist' %}
+<section class="panel">
+  <h2>Admissions</h2>
+  <dl><dt>Current admission</dt><dd>{{ admission(current_admission) }}</dd>
+      <dt>Most recent past admission</dt><dd>{{ admission(past_admission) }}</dd></dl>
+  {% if admission_rows|length > 1 %}<details><summary>Admission history</summary><ul>
+    {% for row in admission_rows %}<li>{{ admission(row) }}</li>{% endfor %}
+  </ul></details>{% endif %}
+</section>
+{% endif %}
+{% if diagnoses is not none %}
+<section class="panel">
+  <h2>{{ 'Released diagnoses' if membership.role == 'patient' else 'Diagnosis reviews' }}</h2>
+  <ul>{% for review in diagnoses %}
+    <li>{{ review.release_text or 'Withheld' }} · {{ review.status|replace('_', ' ')|capitalize }}{% if membership.role != 'patient' %} · Record {{ review.record_id }}{% endif %}</li>
+  {% else %}<li>No diagnoses {{ 'released' if membership.role == 'patient' else 'reviewed' }}.</li>{% endfor %}</ul>
+</section>
+{% endif %}

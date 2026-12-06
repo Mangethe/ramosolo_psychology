@@ -54,6 +54,8 @@ def create_app(test_config=None):
     login_manager.login_message = 'Please sign in to access your portal.'
     configure_security(app)
     app.jinja_env.globals['staging_notice'] = app.config['RAMOSOLO_STAGING']
+    from Med.MedWebsite.controllers.documents import bp as documents_bp, configure_upload_limit
+    configure_upload_limit(app)
     csrf.init_app(app)
     # Forwarded headers are trusted only when the operator explicitly configures
     # the exact proxy count AND prevents direct access to the backend listener.
@@ -76,6 +78,7 @@ def create_app(test_config=None):
     from cli import register_commands
     app.register_blueprint(auth_bp)
     app.register_blueprint(med_bp)
+    app.register_blueprint(documents_bp)
     app.register_blueprint(admin_bp)
     register_sso(app)
     app.before_request(membership_for_request)
@@ -107,6 +110,7 @@ def create_app(test_config=None):
                     memberships=getattr(g, 'memberships', []), current_year=datetime.now().year,
                     can_patient=can_patient, capability=capability, official=OFFICIAL_LINKS,
                     practice_contact=CARD, sso_enabled=app.config['AUTH_SSO_ENABLED'],
+                    overview_enabled=app.config['PATIENT_OVERVIEW_ENABLED'],
                     intake_enabled=app.config['PATIENT_INTAKE_ENABLED'],
                     owned_followup_enabled=app.config['OWNED_FOLLOWUP_ENABLED'],
                     portal_page=page_identity(portal) if portal else None,

@@ -13,6 +13,7 @@
   {% if intake_enabled and membership.role in ['admin','dr','dr_assist'] %}{% set links=links+[('med.intake_queue','Patient intake')] %}{% endif %}
   {% if capability('accounts') %}{% if not intake_enabled %}{% set links=links+[('admin.requests_queue','Booking requests')] %}{% endif %}{% set links=links+[('admin.users','Users & roles'),('admin.audit_log','Activity log')] %}{% endif %}
   {% if capability('export') %}{% set links=links+[('med.export_records','Authorized exports')] %}{% endif %}
+  {% if overview_enabled %}{% set links=links+[('med.resources','Resource library')] %}{% endif %}
   {% set links=links+[('med.permission_matrix','Roles & permissions')] %}
 {% endif %}
 {% set links=links+[('admin.institutions','Institutions'),('auth.security_settings','Account security')] %}

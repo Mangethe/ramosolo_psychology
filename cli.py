@@ -111,14 +111,22 @@ def register_commands(app):
                     missing = []
                     optional = {}
                     if current_app.config['RAMOSOLO_STAGING']:
-                        from models import ClinicalWorkflow, IntakeCase, IntakeSubmission
+                        from models import (AppointmentClassification, ClinicalWorkflow, DiagnosisReview, ExternalVisit,
+                            IntakeCase, IntakeSubmission, MedicationRecord, PatientDocument, PatientOverview,
+                            PractitionerDiscipline, ResourceApproval)
+                        overview = ('PATIENT_OVERVIEW_ENABLED',)
                         optional = {
-                            ClinicalWorkflow.__tablename__: 'CLINICAL_INTEGRITY_ENABLED',
-                            IntakeCase.__tablename__: 'PATIENT_INTAKE_ENABLED',
-                            IntakeSubmission.__tablename__: 'PATIENT_INTAKE_ENABLED',
+                            model.__tablename__: overview for model in (
+                                AppointmentClassification, DiagnosisReview, ExternalVisit, MedicationRecord,
+                                PatientDocument, PatientOverview, PractitionerDiscipline, ResourceApproval)
                         }
+                        optional.update({
+                            ClinicalWorkflow.__tablename__: (*overview, 'CLINICAL_INTEGRITY_ENABLED'),
+                            IntakeCase.__tablename__: ('PATIENT_INTAKE_ENABLED',),
+                            IntakeSubmission.__tablename__: ('PATIENT_INTAKE_ENABLED',),
+                        })
                     for table in db.metadata.sorted_tables:
-                        if table.name in optional and not current_app.config[optional[table.name]]:
+                        if table.name in optional and not any(current_app.config[flag] for flag in optional[table.name]):
                             continue
                         if table.name not in existing:
                             missing.append(table.name + ' (table)')

@@ -11,6 +11,7 @@ from access import (READ_PERMISSIONS, ROLE_MATRIX, DELEGABLE, accessible_patient
 from models import (Patient, Membership, User, CareAssignment, PatientPermission, CarePlan,
                     ClinicalRecord, NursingObservation, ExternalPractitioner, PatientPreference,
                     Appointment, ContinuityEvent, ClinicalWorkflow)
+from models.models_overview import DISCIPLINES, PractitionerDiscipline
 from medical_services import parse_local, utcnow
 from .continuity import text_field
 from . import bp
@@ -18,6 +19,14 @@ from . import bp
 RECORD_KINDS = ('diagnoses', 'clinical_notes', 'psychotherapy_notes')
 PATIENT_PLAN_FIELDS = ('id', 'goals', 'warning_signs', 'channels', 'communication_consent',
     'planned_appointments', 'review_at', 'response_steps', 'urgent_help', 'monitoring_hours')
+RELEASE_PERMISSIONS = {'clinical_documents', 'medications', 'identification'}
+
+
+def available_grants():
+    if current_app.config['PATIENT_OVERVIEW_ENABLED']:
+        return DELEGABLE
+    return {role: permissions - RELEASE_PERMISSIONS for role, permissions in DELEGABLE.items()
+            if permissions - RELEASE_PERMISSIONS}
 
 
 @bp.get('/med/permissions')
@@ -30,13 +39,14 @@ def permission_matrix():
 @require_capability('grant_access')
 def patient_permissions(patient_id):
     patient = accessible_patient(patient_id)
+    delegable = available_grants()
     members = list(db.session.scalars(select(Membership).join(User, User.id == Membership.user_id).where(
-        Membership.institution_id == patient.institution_id, Membership.role.in_(DELEGABLE),
+        Membership.institution_id == patient.institution_id, Membership.role.in_(delegable),
         Membership.enabled.is_(True), User.enabled.is_(True))))
     grants = list(db.session.scalars(select(PatientPermission).where(
         PatientPermission.patient_id == patient.id, PatientPermission.institution_id == patient.institution_id)))
     return render_template('medical/patient_permissions.html', patient=patient, members=members,
-                           grants=grants, permissions=READ_PERMISSIONS, delegable=DELEGABLE)
+                           grants=grants, permissions=READ_PERMISSIONS, delegable=delegable)
 
 
 @bp.post('/med/patients/<int:patient_id>/permissions')
@@ -50,7 +60,7 @@ def change_patient_permission(patient_id):
         Membership.institution_id == patient.institution_id, Membership.enabled.is_(True), User.enabled.is_(True)))
     permission = request.form.get('permission')
     action = request.form.get('action')
-    if not member or permission not in DELEGABLE.get(member.role, set()) or action not in ('grant', 'revoke'):
+    if not member or permission not in available_grants().get(member.role, set()) or action not in ('grant', 'revoke'):
         abort(400)
     if member.role == 'nurse' and not db.session.scalar(select(CareAssignment.id).where(
             CareAssignment.patient_id == patient.id, CareAssignment.nurse_id == member.user_id)):
@@ -228,10 +238,18 @@ def create_observation(patient_id):
 @require_capability('clinical_read')
 def external_practitioners(patient_id):
     patient = accessible_patient(patient_id, 'external_practitioners')
-    rows = list(db.session.scalars(select(ExternalPractitioner).where(
-        ExternalPractitioner.patient_id == patient.id, ExternalPractitioner.institution_id == patient.institution_id)))
+    if current_app.config['PATIENT_OVERVIEW_ENABLED']:
+        from overview_services import practitioners
+        team = practitioners(patient)
+        rows = [row for row, _ in team]
+        classifications = {row.id: DISCIPLINES[discipline] for row, discipline in team}
+    else:
+        rows = list(db.session.scalars(select(ExternalPractitioner).where(
+            ExternalPractitioner.patient_id == patient.id, ExternalPractitioner.institution_id == patient.institution_id)))
+        classifications = {}
     audit_views('external_practitioner', rows)
-    return render_template('medical/practitioners.html', patient=patient, practitioners=rows)
+    return render_template('medical/practitioners.html', patient=patient, practitioners=rows,
+                           disciplines=DISCIPLINES, classifications=classifications)
 
 
 @bp.post('/med/patients/<int:patient_id>/practitioners')
@@ -248,6 +266,12 @@ def reference_practitioner(patient_id):
         author_id=current_user.id, name=name, email=email, phone=phone, registration_reference=reference)
     db.session.add(row); db.session.flush()
     audit('reference_practitioner', 'external_practitioner', row.id)
+    if current_app.config['PATIENT_OVERVIEW_ENABLED']:
+        discipline = request.form.get('discipline', 'psychiatry')
+        if discipline not in DISCIPLINES:
+            abort(400)
+        db.session.add(PractitionerDiscipline(practitioner_id=row.id, patient_id=patient.id,
+            institution_id=patient.institution_id, discipline=discipline))
     db.session.commit()
     return redirect(url_for('med.external_practitioners', patient_id=patient.id))
 
@@ -336,10 +360,11 @@ def csv_cell(value):
 @bp.route('/med/exports', methods=['GET', 'POST'])
 @require_capability('export')
 def export_records():
+    resources = READ_PERMISSIONS.keys() - {'export'} - RELEASE_PERMISSIONS
     if request.method == 'GET':
-        return render_template('medical/exports.html', resources=['operational', *sorted(READ_PERMISSIONS.keys() - {'export'})])
+        return render_template('medical/exports.html', resources=['operational', *sorted(resources)])
     resource = request.form.get('resource')
-    if resource not in {'operational', *READ_PERMISSIONS.keys()} - {'export'}:
+    if resource not in {'operational', *resources}:
         abort(400)
     authorized = patient_scope('export').with_only_columns(Patient.id)
     readable = patient_scope(resource).where(Patient.id.in_(authorized))

@@ -1,0 +1,21 @@
+{% extends 'portal.html' %}
+{% block title %}Resource library{% endblock %}
+{% block content %}
+<h1>Resource library</h1>
+<form class="form-grid" method="get">
+  <label>Source<select name="source"><option value="">All sources</option>
+    {% for name in ('SADAG', 'Netcare Akeso') %}<option{% if source == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+  </select></label><button class="button outline">Filter</button>
+</form>
+{% for key, (title, publisher, url) in entries.items() if not source or source == publisher %}
+{% set review = reviews.get(key) %}
+<section class="panel">
+  <h2><a href="{{ url }}" rel="noreferrer noopener external" referrerpolicy="no-referrer">{{ title }}</a></h2>
+  <p>{{ publisher }} · {% if review %}{{ 'Clinician approved' if review.approved else 'Withdrawn' }} · Reviewed {{ review.reviewed_on.strftime('%d %b %Y') }}{% else %}Awaiting clinician review{% endif %}</p>
+  {% if clinician %}<form action="{{ url_for('med.review_resource', key=key) }}" method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="button outline" name="action" value="{{ 'withdraw' if review and review.approved else 'approve' }}">{{ 'Withdraw approval' if review and review.approved else 'Approve after review' }}</button>
+  </form>{% endif %}
+</section>
+{% else %}<p>No approved resources match this view.</p>{% endfor %}
+{% endblock %}
