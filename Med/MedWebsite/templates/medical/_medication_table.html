@@ -1,0 +1,17 @@
+{% macro table(rows, heading, patient, links, versions) -%}
+{% if rows %}
+<div class="table-wrap" tabindex="0" role="region" aria-label="{{ heading }}"><table>
+  <caption>{{ heading }}</caption>
+  <thead><tr><th scope="col">Medicine</th><th scope="col">Recorded instructions</th><th scope="col">Source and status</th><th scope="col">Dates and reconciliation</th><th scope="col">Prescription</th></tr></thead>
+  <tbody>{% for item in rows %}<tr>
+    <th scope="row">{{ item.name }}{% if item.strength %} · {{ item.strength }}{% endif %}</th>
+    <td>{{ item.instructions or '—' }}{% if item.prescriber %}<br>Prescriber · {{ item.prescriber }}{% endif %}</td>
+    <td>{{ 'Clinician-confirmed' if item.source == 'clinician_confirmed' else 'Patient-reported' }} · {{ item.status|replace('_', ' ')|capitalize }}</td>
+    <td>{{ item.starts_on.strftime('%d %b %Y') if item.starts_on else 'Start unrecorded' }}<br>{{ item.ends_on.strftime('%d %b %Y') if item.ends_on else 'End unrecorded' }}<br>
+      {{ 'Reconciled ' + (item.reconciled_at|localtime) if item.reconciled_at else 'Awaiting reconciliation' }}</td>
+    <td>{% if item.prescription_id in links %}<a href="{{ url_for('documents.preview', patient_id=patient.id, document_id=item.prescription_id) }}">Version {{ links[item.prescription_id].version }}</a>
+      {% elif item.prescription_id in versions %}Version {{ versions[item.prescription_id] }} · File unavailable{% else %}—{% endif %}</td>
+  </tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<p>No medication entries recorded.</p>{% endif %}
+{%- endmacro %}

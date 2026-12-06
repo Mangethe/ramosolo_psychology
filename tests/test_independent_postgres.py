@@ -31,6 +31,10 @@ DELIVERY_TABLES = {'appointment_emails', 'delivery_limits', 'verified_phones', '
 PIPELINE_TABLES = {'email_delivery_runs'}
 INTAKE_TABLES = {'intake_cases', 'intake_submissions'}
 CLINICAL_INTEGRITY_TABLES = {'clinical_workflows'}
+PATIENT_RELEASE_TABLES = {'patient_overviews', 'diagnosis_reviews', 'practitioner_disciplines',
+    'appointment_classifications', 'external_visits', 'patient_documents', 'medication_records', 'resource_approvals'}
+POST_RECONCILIATION_TABLES = (AUTH_TABLES | DELIVERY_TABLES | PIPELINE_TABLES | INTAKE_TABLES
+                              | CLINICAL_INTEGRITY_TABLES | PATIENT_RELEASE_TABLES)
 
 
 def test_factory_cli_schema_after_rollback_and_connection_reuse(isolated_database):
@@ -178,7 +182,7 @@ def test_reconciliation_draft_applies_to_reconstructed_production_fixture(isolat
         assert connection.execute('SELECT version FROM ramosolo.schema_versions ORDER BY version').fetchall() == [
             (n,) for n in range(1, 10)]
         orm_columns = {(table.name, column.name) for table in db.metadata.tables.values()
-            if table.name not in AUTH_TABLES | DELIVERY_TABLES | PIPELINE_TABLES | INTAKE_TABLES | CLINICAL_INTEGRITY_TABLES
+            if table.name not in POST_RECONCILIATION_TABLES
             for column in table.columns}
         fixture_columns = set(connection.execute("SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='ramosolo'").fetchall())
         assert orm_columns <= fixture_columns
@@ -1089,8 +1093,8 @@ def test_new_database_migrations_match_orm_and_preserve_synthetic_existing_rows(
     try:
         actual=inspect(engine)
         for table in db.metadata.sorted_tables:
-            if table.name in AUTH_TABLES | DELIVERY_TABLES | PIPELINE_TABLES | INTAKE_TABLES | CLINICAL_INTEGRITY_TABLES:
-                continue  # Historical baseline before the independent auth drafts.
+            if table.name in POST_RECONCILIATION_TABLES:
+                continue  # Tables introduced after the historical baseline.
             columns={c['name']:c for c in actual.get_columns(table.name)}
             assert set(columns)==set(table.columns.keys()),table.name
             for column in table.columns:

@@ -53,6 +53,7 @@ def settings():
     return dict(SECRET_KEY=secret or secrets.token_hex(32),
         PUBLIC_INSTITUTION_ID=public_institution_id,
         PATIENT_OVERVIEW_ENABLED=os.getenv('PATIENT_OVERVIEW_ENABLED', '0') == '1',
+        MEDICAL_FINANCIAL_SUMMARY_ENABLED=os.getenv('MEDICAL_FINANCIAL_SUMMARY_ENABLED', '0') == '1',
         DOCUMENT_UPLOADS_ENABLED=os.getenv('DOCUMENT_UPLOADS_ENABLED', '0') == '1',
         DOCUMENT_STORAGE_PROJECT=os.getenv('DOCUMENT_STORAGE_PROJECT'),
         DOCUMENT_STORAGE_BUCKET=os.getenv('DOCUMENT_STORAGE_BUCKET'),

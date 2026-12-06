@@ -31,13 +31,18 @@ class PrivateStorage:
             raise StorageUnavailable()
         self.base = f'{project}/storage/v1/object'
         self.bucket = bucket
-        self.headers = {'apikey': key, 'Authorization': f'Bearer {key}'}
+        self.headers = {'apikey': key}
+        if key.startswith('sb_secret_'):
+            return
+        if not re.fullmatch(r'[\w-]+\.[\w-]+\.[\w-]+', key):
+            raise StorageUnavailable()
+        self.headers['Authorization'] = f'Bearer {key}'
 
     def request(self, method, route, **kwargs):
         try:
             response = requests.request(method, self.base + route, timeout=(3, 12),
                 allow_redirects=False, headers={**self.headers, **kwargs.pop('headers', {})}, **kwargs)
-            if not response.ok or response.is_redirect:
+            if not 200 <= response.status_code < 300:
                 response.close()
                 raise StorageUnavailable()
             return response
@@ -52,7 +57,12 @@ class PrivateStorage:
     def get(self, key):
         try:
             with self.request('GET', f'/authenticated/{self.bucket}/{key}', stream=True) as response:
-                return response.raw.read(MAX_FILE + 1, decode_content=True)
+                payload = bytearray()
+                for chunk in response.iter_content(chunk_size=65536):
+                    if len(payload) + len(chunk) > MAX_FILE:
+                        raise StorageUnavailable()
+                    payload.extend(chunk)
+                return bytes(payload)
         except (requests.RequestException, OSError):
             raise StorageUnavailable() from None
 

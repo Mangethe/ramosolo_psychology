@@ -1,0 +1,45 @@
+{% extends 'portal.html' %}
+{% from 'medical/_medication_table.html' import table %}
+{% block title %}Medication record{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('med.overview', patient_id=patient.id) }}">Care overview</a></p>
+<h1>Medication record · {{ patient.name }}</h1>
+<section class="panel">
+  <h2>Latest entries</h2>
+  {{ table(medication_current, 'Medication record', patient, prescription_links, prescription_versions) }}
+</section>
+<details class="panel"><summary>Medication history</summary>
+  {{ table(medication_history, 'Recorded versions', patient, prescription_links, prescription_versions) }}
+</details>
+{% if membership.role in ('dr', 'patient') %}
+{% macro form(item=None) %}
+<form class="form-grid" method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if item %}<input type="hidden" name="revision_id" value="{{ item.id }}">{% endif %}
+  <label>Name<input name="name" maxlength="160" value="{{ item.name if item else '' }}" required></label>
+  {% for key, text, limit in [('strength','Strength',100),('instructions','Recorded instructions',1000),('prescriber','Prescriber',160)] %}
+  <label>{{ text }}<input name="{{ key }}" maxlength="{{ limit }}" value="{{ (item|attr(key) or '') if item else '' }}"></label>
+  {% endfor %}
+  <label>Start date<input type="date" name="starts_on" value="{{ item.starts_on if item and item.starts_on else '' }}"></label>
+  <label>End date<input type="date" name="ends_on" value="{{ item.ends_on if item and item.ends_on else '' }}"></label>
+  {% if membership.role == 'dr' %}
+  <label>Status<select name="status">{% for key, label in [('active','Active'),('paused','Paused'),('ended','Ended'),('entered_in_error','Entered in error')] %}<option value="{{ key }}"{% if item and item.status == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <label>Prescription version<select name="prescription_id"><option value="">No linked version</option>
+    {% for row in prescribable %}<option value="{{ row.id }}"{% if item and item.prescription_id == row.id %} selected{% endif %}>{{ row.title }} · v{{ row.version }}</option>{% endfor %}
+    {% if item and item.prescription_id and item.prescription_id not in prescription_links and item.prescription_id in prescription_versions %}
+      <option value="{{ item.prescription_id }}" selected>Existing link · version {{ prescription_versions[item.prescription_id] }} (file unavailable)</option>
+    {% endif %}
+  </select></label>
+  {% endif %}
+  <button class="button">{{ 'Record reconciliation' if membership.role == 'dr' else 'Report medication' }}</button>
+</form>
+{% endmacro %}
+<section class="panel"><h2>{{ 'Record medication' if membership.role == 'dr' else 'Report a medication' }}</h2>{{ form() }}</section>
+{% if membership.role == 'dr' %}
+<section class="panel"><h2>Reconcile an existing entry</h2>
+{% for item in medication_current %}<details><summary>{{ item.name }} · {{ item.status|replace('_', ' ') }}</summary>{{ form(item) }}</details>
+{% else %}<p>No entries to reconcile.</p>{% endfor %}
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

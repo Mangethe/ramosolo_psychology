@@ -496,3 +496,9 @@ section[id]{scroll-margin-top:24px}
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
+
+/* Patient overview and private document views */
+.practice-board > .panel{min-width:0}
+.board-counts{margin:12px 0}
+.document-image{display:block;max-width:100%;height:auto;margin-block:1rem}
+.workspace-main .panel details + details{margin-top:.5rem}

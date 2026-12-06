@@ -40,6 +40,12 @@
       </nav>
       {% endif %}
 
+      <details class="board-counts"><summary>View schedule counts as a table</summary>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Daily schedule counts"><table>
+          <thead><tr><th scope="col">Date (SAST)</th><th scope="col">Confirmed appointments</th></tr></thead>
+          <tbody>{% for chart_day, count in chart %}<tr><th scope="row">{{ chart_day.strftime('%a, %d %b') }}</th><td>{{ count }}</td></tr>{% endfor %}</tbody>
+        </table></div>
+      </details>
       <section class="board-agenda" id="agenda" aria-labelledby="agenda-title">
         <div class="board-heading">
           <div>
@@ -93,6 +99,7 @@
     </aside>
     {% endif %}
   </div>
+  {% if overview_enabled %}{% include 'medical/_dashboard_details.html' %}{% endif %}
   {% if task_links %}
   <section class="panel" aria-labelledby="dashboard-next-actions">
     <h2 id="dashboard-next-actions">Next actions</h2>
