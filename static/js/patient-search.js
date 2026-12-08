@@ -10,6 +10,7 @@
   let sequence = 0;
   const announce = message => { status.textContent = message; };
   async function search(page = 1) {
+    window.clearTimeout(timer);
     const requestId = ++sequence;
     const activeElement = document.activeElement;
     const paginationAction = activeElement && activeElement.closest('.patient-page-form')
@@ -48,6 +49,8 @@
   }
   form.addEventListener('submit', event => { event.preventDefault(); search(1); });
   input.addEventListener('input', () => {
+    ++sequence;
+    if (controller) controller.abort();
     window.clearTimeout(timer);
     timer = window.setTimeout(() => search(1), 300);
   });

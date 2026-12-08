@@ -333,6 +333,7 @@ summary{cursor:pointer}
 .session-warning [hidden]{display:none}
 .session-screen-unavailable{display:none}
 .session-screen-locked .session-screen-unavailable{display:block;margin:2rem}
+.session-screen-unavailable:has(#session-noscript-title) .session-screen-check{display:none}
 .session-screen-locked body > :not(.session-screen-unavailable):not(.session-warning){display:none!important}
 .session-screen-ended body{background:var(--white)}
 .portal-body{display:block;background:#f5f8fc;min-height:100vh}

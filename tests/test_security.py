@@ -103,13 +103,44 @@ def test_appointment_reads_require_the_staff_schedule_assignment(env, role, monk
     assert b'Synthetic other clinician service' in as_user(env, 'patient').get('/med/appointments').data
 
 
+def test_rendered_script_urls_are_served_by_the_static_handler(env):
+    class Scripts(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.sources = set()
+
+        def handle_starttag(self, tag, attrs):
+            if tag == 'script' and 'src' in dict(attrs):
+                self.sources.add(dict(attrs)['src'])
+
+    app = env[0]
+    public = app.test_client()
+    staff = as_user(env, 'dr')
+    expected = {
+        '/': {'/static/js/general-questions.js'},
+        '/med/patients': {'/static/js/session-warning.js', '/static/js/patient-search.js'},
+    }
+    for path, client in (('/', public), ('/med/patients', staff)):
+        response = client.get(path)
+        assert response.status_code == 200
+        scripts = Scripts()
+        scripts.feed(response.get_data(as_text=True))
+        assert scripts.sources == expected[path]
+        for source in scripts.sources:
+            asset = client.get(source)
+            assert asset.status_code == 200, source
+            assert asset.mimetype == 'text/javascript', source
+            assert asset.headers['X-Content-Type-Options'] == 'nosniff'
+
+
 def test_static_asset_inventory_and_source_download_probes(env,tmp_path):
     app=env[0];root=tmp_path/'public';root.mkdir();(root/'css').mkdir()
     (root/'css/style.css').write_text('body { color: black; }',encoding='utf-8')
     # Deliberately place fake sensitive files UNDER the public directory. Flask's
     # default static handler would serve them; the reviewed asset inventory must not.
     forbidden=['.env','.git/config','app.py','database.sql','backup.zip','handoff.md','debug.log',
-        'uploads/private.html','css/style.css.map','css/style.css.bak','private.css','config.json']
+        'uploads/private.html','css/style.css.map','css/style.css.bak','private.css','config.json',
+        'js/private.js','js/patient-search.js.map','uploads/private.js']
     for filename in forbidden:
         path=root/filename;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(SECRET,encoding='utf-8')
     baseline=Flask('synthetic_baseline',static_folder=str(root),static_url_path='/static')

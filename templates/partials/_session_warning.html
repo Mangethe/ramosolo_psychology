@@ -1,5 +1,18 @@
 {% if current_user.is_authenticated %}
-<p class="session-screen-unavailable" role="status">Checking session. JavaScript is required to display private portal pages.</p>
+<div class="session-screen-unavailable">
+  <p class="session-screen-check" role="status">Checking your session. If this continues, reconnect and reload the page, or check that JavaScript is enabled.</p>
+  <noscript>
+    <section class="panel" aria-labelledby="session-noscript-title">
+      <h1 id="session-noscript-title">JavaScript is required for private portal pages</h1>
+      <p>Patient search and other private pages stay hidden because this browser cannot check the session or clear a displayed page when the session expires or you sign out in another tab.</p>
+      <p>Enable JavaScript and reload to use the portal, or sign out below.</p>
+      <form action="{{ url_for('auth.logout') }}" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="button" type="submit">Sign out</button>
+      </form>
+    </section>
+  </noscript>
+</div>
 <dialog class="panel session-warning" id="session-warning" aria-labelledby="session-warning-title"
   aria-describedby="session-warning-help" data-status="{{ url_for('auth.session_status') }}"
   data-extend="{{ url_for('auth.session_extend') }}" data-logout="{{ url_for('auth.logout') }}"

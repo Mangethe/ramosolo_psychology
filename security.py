@@ -10,6 +10,7 @@ from werkzeug.exceptions import SecurityError
 PUBLIC_ASSETS = {
     'css/style.css': 'text/css',
     'js/session-warning.js': 'text/javascript',
+    'js/patient-search.js': 'text/javascript',
     'js/general-questions.js': 'text/javascript',
 }
 

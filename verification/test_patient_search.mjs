@@ -46,6 +46,10 @@ timers[1].callback();
 await Promise.resolve();
 assert.equal(fetches.length, 1);
 input.value = 'newest'; inputListeners.input();
+assert.equal(fetches[0].options.signal.aborted, true);
+fetches[0].resolve({ ok: true, text: async () => '<div>STALE DURING DEBOUNCE</div>' });
+await new Promise(resolve => setImmediate(resolve));
+assert.doesNotMatch(region.innerHTML, /STALE DURING DEBOUNCE/);
 timers[2].callback();
 await Promise.resolve();
 assert.equal(fetches.length, 2);
@@ -53,10 +57,9 @@ assert.equal(fetches[0].options.signal.aborted, true);
 
 fetches[1].resolve({ ok: true, text: async () => '<div>NEWEST RESULT</div>' });
 await new Promise(resolve => setImmediate(resolve));
-fetches[0].resolve({ ok: true, text: async () => '<div>STALE RESULT</div>' });
 await new Promise(resolve => setImmediate(resolve));
 assert.match(region.innerHTML, /NEWEST RESULT/);
-assert.doesNotMatch(region.innerHTML, /STALE RESULT/);
+assert.doesNotMatch(region.innerHTML, /STALE DURING DEBOUNCE/);
 assert.equal(region.attrs['aria-busy'], 'false');
 
 const pageForm = { values: { csrf_token: 'synthetic-csrf', q: 'latest', page: '2' } };
