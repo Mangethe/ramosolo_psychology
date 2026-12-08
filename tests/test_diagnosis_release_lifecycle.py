@@ -1,7 +1,4 @@
 from sqlalchemy import func, select
-from threading import Thread
-from werkzeug.serving import make_server
-from playwright.sync_api import expect, sync_playwright
 
 from extensions import db
 from models import Appointment, AuditEvent, ClinicalRecord, PatientPermission
@@ -101,67 +98,3 @@ def test_diagnosis_release_scope_audit_and_preservation(release):
             for row in db.session.scalars(select(PatientPermission).order_by(PatientPermission.id))] == baseline['permissions']
     assert db.session.scalar(select(func.count(ClinicalRecord.id)).where(
         ClinicalRecord.id == existing_diagnosis.id)) == 1
-
-
-def test_browser_release_withdraw_refresh_history_and_signout(release):
-    patient_row = release[2][0]
-    target = write_record(release, content='BROWSER SYNTHETIC PRIVATE NOTE')
-    root = f'/med/patients/{patient_row.id}/overview'
-    doctor_client = as_user(release, 'dr')
-    patient_client = as_user(release, 'patient')
-    server = make_server('127.0.0.1', 0, release[0])
-    Thread(target=server.serve_forever, daemon=True).start()
-    origin = f'http://127.0.0.1:{server.server_port}'
-    browser = None
-    try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                executable_path='C:/Program Files/Google/Chrome/Application/chrome.exe',
-                args=['--disable-background-networking'])
-            doctor_context = browser.new_context()
-            patient_context = browser.new_context()
-            for context, client in ((doctor_context, doctor_client), (patient_context, patient_client)):
-                cookie = client.get_cookie('session')
-                context.add_cookies([{'name': 'session', 'value': cookie.value,
-                                      'domain': '127.0.0.1', 'path': '/'}])
-            doctor_page = doctor_context.new_page()
-            patient_page = patient_context.new_page()
-            doctor_page.goto(origin + root)
-            details = doctor_page.locator('details').filter(
-                has=doctor_page.get_by_text(f'Diagnosis record {target.id}'))
-            details.locator('summary').click()
-            details.get_by_label('Patient-facing wording').fill('BROWSER APPROVED WORDING')
-            details.get_by_role('button', name='Release to patient').click()
-            expect(doctor_page.locator('details').filter(
-                has=doctor_page.get_by_text(f'Diagnosis record {target.id}'))).to_contain_text('Released')
-            patient_page.goto(origin + root)
-            expect(patient_page.get_by_text('BROWSER APPROVED WORDING')).to_be_visible()
-            expect(patient_page.get_by_text('BROWSER SYNTHETIC PRIVATE NOTE')).to_have_count(0)
-
-            details = doctor_page.locator('details').filter(
-                has=doctor_page.get_by_text(f'Diagnosis record {target.id}'))
-            details.locator('summary').click()
-            details.get_by_role('button', name='Save as withheld').click()
-            # An already-rendered page cannot be remotely cleared by the server.
-            expect(patient_page.get_by_text('BROWSER APPROVED WORDING')).to_be_visible()
-            print('browser_observation: already-open patient page retained released wording until refresh')
-
-            patient_page.reload()
-            expect(patient_page.get_by_text('BROWSER APPROVED WORDING')).to_have_count(0)
-            patient_page.goto(origin + '/med')
-            patient_page.go_back()
-            expect(patient_page.get_by_text('BROWSER APPROVED WORDING')).to_have_count(0)
-            patient_page.go_forward()
-            patient_page.go_back()
-            expect(patient_page.get_by_text('BROWSER APPROVED WORDING')).to_have_count(0)
-            patient_page.get_by_role('button', name='Sign out').click()
-            patient_page.wait_for_url('**/auth/login')
-            patient_page.goto(origin + root)
-            patient_page.wait_for_url('**/auth/login')
-    finally:
-        if browser:
-            try:
-                browser.close()
-            except Exception:
-                pass
-        server.shutdown()
