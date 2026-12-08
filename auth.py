@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import hmac
+import secrets
 from ipaddress import ip_address, ip_network
 from flask import Blueprint, current_app, g, render_template, request, redirect, url_for, flash, session, abort
 from flask_login import current_user, login_required
@@ -46,9 +47,14 @@ def browser_description():
 
 
 def finish_login(user, *, mfa_method=None):
+    import account_activity
+    memberships = account_activity.memberships_for(user.id)
     token = portal_sessions.create_session(user, mfa_at=portal_sessions.clock() if mfa_method else None,
                                            mfa_method=mfa_method)
     enqueue(user, 'login', 'login:' + portal_sessions.digest(token), detail=browser_description())
+    db.session.flush()
+    account_activity.record(user, 'account_sign_in_success', portal_sessions.digest(token),
+                            memberships=memberships)
     db.session.commit()
     portal_sessions.activate_session(user, token)
 
@@ -104,6 +110,12 @@ def login():
             return begin_login(user)
         if user and not blocked:
             record_password_failure(user, now)
+            import account_activity
+            account_activity.record(user, 'account_sign_in_failure', secrets.token_hex(16))
+            db.session.commit()
+        elif user and blocked:
+            import account_activity
+            account_activity.record(user, 'account_sign_in_failure', secrets.token_hex(16))
             db.session.commit()
         flash('Unable to sign in. Check your details or try again later.', 'error')
     return render_template('auth/login.html')
@@ -111,7 +123,7 @@ def login():
 
 @bp.post('/logout')
 def logout():
-    portal_sessions.sign_out()
+    portal_sessions.sign_out(activity='account_logout_success')
     if request.accept_mimetypes.best == 'application/json':
         return '', 204
     return redirect(url_for('med.home'))
@@ -125,6 +137,18 @@ def session_status():
     return {'authenticated': True, 'now': portal_sessions.clock(), 'expires_at': expires_at,
             'absolute_at': absolute, 'warning_seconds': current_app.config['AUTH_WARNING_SECONDS'],
             'page': portal_sessions.page_identity(g.portal_session)}
+
+
+@bp.get('/activity')
+@login_required
+def account_activity():
+    from account_activity import current_user_events
+    if not g.membership or g.membership.institution.kind != 'medical':
+        abort(404)
+    events = current_user_events(current_user.id, g.membership.institution_id)
+    response = current_app.make_response(render_template('auth/account_activity.html', events=events))
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @bp.post('/session-extend')
@@ -192,6 +216,13 @@ def mfa():
                 abort(409)
             if counter is not None:
                 recovery = multi_factor.register_factor(user, pending, counter)
+                import account_activity
+                account_activity.record(user,
+                    'account_authenticator_replaced_success' if pending.mode == 'replace'
+                    else 'account_authenticator_enrolled_success', pending.token_hash)
+                account_activity.record(user,
+                    'account_recovery_codes_regenerated_success' if pending.mode == 'replace'
+                    else 'account_recovery_codes_issued_success', pending.token_hash)
                 state = db.session.get(AccountVerification, user.id)
                 if state:
                     state.mfa_reenroll_required = False
@@ -203,28 +234,43 @@ def mfa():
                 if proof == 'recovery':
                     enqueue(user, 'change', 'recovery:' + pending.token_hash,
                             detail='A single-use recovery code was used.')
+                    import account_activity
+                    account_activity.record(user, 'account_recovery_code_used_success', pending.token_hash)
             finish_login(user, mfa_method='recovery' if proof == 'recovery' else 'totp')
             if recovery:
                 return render_template('auth/recovery_codes.html', codes=recovery)
             return redirect(url_for('med.dashboard'))
         pending.attempts += 1
+        import account_activity
+        account_activity.record(user,
+            'account_sign_in_failure' if pending.mode == 'challenge'
+            else 'account_security_change_failure',
+            f'{pending.token_hash}:{pending.attempts}')
         db.session.commit()
         flash('The code could not be accepted. Try again or contact the practice.', 'error')
     return render_template('auth/mfa.html', mode=pending.mode, secret=secret)
 
 
-def reauthenticate(user, factor, *, allow_recovery=False, recent_recovery=False):
+def reauthenticate(user, factor, *, allow_recovery=False, recent_recovery=False,
+                   activity='account_authentication_failure'):
     password = request.form.get('password', '')
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     if user.locked_until and user.locked_until > now:
+        import account_activity
+        account_activity.record(user, activity, secrets.token_hex(16))
+        db.session.commit()
         return False
     if not 1 <= len(password) <= 512 or not user.check_password(password):
         record_password_failure(user, now)
+        import account_activity
+        account_activity.record(user, activity, secrets.token_hex(16))
         db.session.commit()
         return False
     code = request.form.get('code', '').strip()
     if factor and not (recent_recovery and not code) and not multi_factor.factor_proof(
             factor, code, allow_recovery=allow_recovery):
+        import account_activity
+        account_activity.record(user, activity, secrets.token_hex(16))
         db.session.commit()
         return False
     user.failed_logins = 0
@@ -254,11 +300,15 @@ def security_settings():
         abort(401)
     factor = db.session.get(Authenticator, user.id, with_for_update=True, populate_existing=True)
     if not reauthenticate(user, factor, allow_recovery=action == 'replace',
-                          recent_recovery=action == 'replace' and recent_recovery):
+                          recent_recovery=action == 'replace' and recent_recovery,
+                          activity='account_security_change_failure'):
         flash('We could not confirm your authentication. Try again later.', 'error')
         return redirect(url_for('auth.security_settings'))
+    import account_activity
     if action in ('enrol', 'replace'):
         if (action == 'enrol') == (factor is not None):
+            account_activity.record(user, 'account_security_change_failure', secrets.token_hex(16))
+            db.session.commit()
             abort(400)
         token = multi_factor.start(user, action)
         if not token:
@@ -268,6 +318,9 @@ def security_settings():
             PortalSession.absolute_expires_at > portal_sessions.clock())).rowcount
         if claimed != 1:
             abort(401)
+        import account_activity
+        account_activity.record(user, 'account_session_revoked_success',
+                                f'mfa-enrolment:{portal.token_hash}')
         db.session.commit()
         session.clear()
         session['mfa_pending'] = token
@@ -276,6 +329,8 @@ def security_settings():
         email = request.form.get('new_email', '').strip().lower()
         if (not account_verification.valid_address(email) or email == user.email or
                 db.session.scalar(select(User.id).where(User.email == email))):
+            account_activity.record(user, 'account_security_change_failure', secrets.token_hex(16))
+            db.session.commit()
             abort(400)
         state = db.session.get(AccountVerification, user.id, with_for_update=True)
         if state is None:
@@ -287,13 +342,19 @@ def security_settings():
         if account_verification.issue(user, email):
             enqueue(user, 'change', 'email-request:' + state.verification_id,
                     detail='A change to your sign-in email address was requested.')
+            import account_activity
+            account_activity.record(user, 'account_email_change_requested_success',
+                                    'email-request:' + state.verification_id)
             flash('Confirm the new address using the message sent there.', 'success')
         else:
+            account_activity.record(user, 'account_security_change_failure', secrets.token_hex(16))
             flash('An email was requested recently. Try again later.', 'error')
         db.session.commit()
         return redirect(url_for('auth.security_settings'))
     if action == 'disable':
         if not factor or multi_factor.staff_requires_mfa(user.id):
+            account_activity.record(user, 'account_security_change_failure', secrets.token_hex(16))
+            db.session.commit()
             abort(403)
         db.session.delete(factor)
         user.session_version += 1
@@ -301,12 +362,18 @@ def security_settings():
     else:
         password = request.form.get('new_password', '')
         if not 12 <= len(password) <= 128 or password != request.form.get('confirm_password'):
+            account_activity.record(user, 'account_security_change_failure', secrets.token_hex(16))
+            db.session.commit()
             abort(400)
         user.set_password(password)
         detail = 'The sign-in password changed.'
     enqueue(user, 'change', f'credentials:{user.id}:{user.session_version}', detail=detail)
+    import account_activity
+    action_name = ('account_authenticator_removed_success' if action == 'disable'
+                   else 'account_password_change_success')
+    account_activity.record(user, action_name, f'{user.session_version}:{portal.token_hash}')
     db.session.commit()
-    portal_sessions.sign_out()
+    portal_sessions.sign_out(activity='account_session_revoked_success')
     flash('Security settings updated. Sign in again to continue.', 'success')
     return redirect(url_for('auth.login'))
 
@@ -347,9 +414,21 @@ def phone_settings():
         except ValueError:
             approved = False
         if approved:
-            portal_sessions.sign_out()
+            import account_activity
+            account_activity.record(current_user._get_current_object(),
+                                    'account_phone_change_success', challenge_id)
+            account_activity.record(current_user._get_current_object(),
+                                    'account_session_revoked_success', challenge_id)
+            db.session.commit()
+            portal_sessions.sign_out(activity='account_session_revoked_success')
             flash('Phone ownership verified. Sign in again to continue.', 'success')
             return redirect(url_for('auth.login'))
+        row = db.session.get(PhoneChallenge, user_id)
+        import account_activity
+        account_activity.record(current_user._get_current_object(),
+                                'account_security_change_failure',
+                                f'phone-check:{challenge_id}:{row.attempts if row else 0}')
+        db.session.commit()
         flash('The code could not be accepted. Check the code or start again after it expires.', 'error')
         return redirect(url_for('auth.phone_settings'))
 
@@ -374,5 +453,8 @@ def phone_settings():
         flash('A verification message was accepted for sending.', 'success')
     else:
         db.session.rollback()
+        import account_activity
+        account_activity.record(user, 'account_security_change_failure', secrets.token_hex(16))
+        db.session.commit()
         flash('The request could not be completed. Check the number, wait and try again, or contact the practice.', 'error')
     return redirect(url_for('auth.phone_settings'))

@@ -8,7 +8,7 @@ from extensions import db
 from access import (READ_PERMISSIONS, ROLE_MATRIX, DELEGABLE, accessible_patient, audit,
                     audit_views, can_patient, continuity_scope, patient_scope,
                     require_roles, require_capability)
-from models import (Patient, Membership, User, CareAssignment, PatientPermission, CarePlan,
+from models import (Patient, Membership, User, CareAssignment, PatientPermission, CarePlan, ROLES,
                     ClinicalRecord, NursingObservation, ExternalPractitioner, PatientPreference,
                     Appointment, ContinuityEvent, ClinicalWorkflow)
 from models.models_overview import DISCIPLINES, PractitionerDiscipline
@@ -20,6 +20,26 @@ RECORD_KINDS = ('diagnoses', 'clinical_notes', 'psychotherapy_notes')
 PATIENT_PLAN_FIELDS = ('id', 'goals', 'warning_signs', 'channels', 'communication_consent',
     'planned_appointments', 'review_at', 'response_steps', 'urgent_help', 'monitoring_hours')
 RELEASE_PERMISSIONS = {'clinical_documents', 'medications', 'identification'}
+CAPABILITY_LABELS = {
+    'operational': 'Operational records in the authorised patient scope',
+    'schedule': 'Appointments and scheduling in the authorised scope',
+    'administrative_followup': 'Administrative follow-up',
+    'admissions': 'Admission administration in the authorised scope',
+    'operational_totals': 'Institution-scoped operational summaries',
+    'clinical_read': 'Clinical information only with the required patient permission',
+    'clinical_author': 'Clinician-authored records for assigned patients',
+    'grant_access': 'Issue or revoke permitted patient-specific access',
+    'export': 'Patient-specific authorised exports',
+    'observe': 'Nursing observations for assigned patients',
+    'assigned_tasks': 'Tasks assigned to this account',
+    'own_appointments': 'This account’s appointments',
+    'patient_plan': 'This account’s released care plan',
+    'check_in': 'Optional patient check-ins',
+    'preferences': 'This account’s contact preferences',
+    'accounts': 'Institution-scoped account administration',
+    'institution_configuration': 'Institution configuration',
+    'facilities': 'Institution facility administration',
+}
 
 
 def available_grants():
@@ -32,7 +52,48 @@ def available_grants():
 @bp.get('/med/permissions')
 @require_roles(*ROLE_MATRIX)
 def permission_matrix():
-    return render_template('medical/permission_matrix.html', matrix=ROLE_MATRIX)
+    institution_id = g.membership.institution_id
+    memberships = sorted((membership for membership in g.memberships
+                          if membership.enabled and membership.institution_id == institution_id),
+                         key=lambda membership: (membership.role, membership.id))
+    admin_view = any(membership.role == 'admin' for membership in memberships)
+    if admin_view:
+        return render_template('medical/permission_matrix.html', admin_view=True,
+                               matrix=ROLE_MATRIX, read_permissions=READ_PERMISSIONS)
+
+    from sqlalchemy import func
+    own_roles = []
+    for membership in memberships:
+        role = membership.role
+        if role == 'dr':
+            assigned = db.session.scalar(select(func.count(Patient.id)).where(
+                Patient.institution_id == institution_id, Patient.doctor_id == current_user.id))
+        elif role == 'nurse':
+            assigned = db.session.scalar(select(func.count(Patient.id)).join(
+                CareAssignment, CareAssignment.patient_id == Patient.id).where(
+                    Patient.institution_id == institution_id, CareAssignment.nurse_id == current_user.id))
+        elif role == 'dr_assist':
+            supervising = membership.supervising_doctor_id
+            valid_supervisor = supervising and db.session.scalar(select(Membership.id).join(
+                User, User.id == Membership.user_id).where(
+                    Membership.user_id == supervising, Membership.institution_id == institution_id,
+                    Membership.role == 'dr', Membership.enabled.is_(True), User.enabled.is_(True)))
+            assigned = db.session.scalar(select(func.count(Patient.id)).where(
+                Patient.institution_id == institution_id, Patient.doctor_id == supervising)) if valid_supervisor else 0
+        elif role == 'patient':
+            assigned = db.session.scalar(select(func.count(Patient.id)).where(
+                Patient.institution_id == institution_id, Patient.user_id == current_user.id))
+        else:
+            assigned = 0
+        own_roles.append({
+            'label': ROLES.get(role, 'Member'),
+            'permissions': [READ_PERMISSIONS.get(permission, CAPABILITY_LABELS.get(
+                permission, permission.replace('_', ' ').capitalize()))
+                for permission in sorted(ROLE_MATRIX.get(role, set()))],
+            'assignment_count': assigned or 0,
+        })
+    return render_template('medical/permission_matrix.html', admin_view=False,
+                           own_roles=own_roles, institution=g.membership.institution)
 
 
 @bp.get('/med/patients/<int:patient_id>/permissions')

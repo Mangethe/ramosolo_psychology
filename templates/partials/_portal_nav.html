@@ -17,12 +17,14 @@
   {% set links=links+[('med.permission_matrix','Roles & permissions')] %}
 {% endif %}
 {% set links=links+[('admin.institutions','Institutions'),('auth.security_settings','Account security')] %}
+{% if medical %}{% set links=links+[('auth.account_activity','Account activity')] %}{% endif %}
 {% set nav_groups={
   'med.patients': ['med.patients','med.patient_detail','med.care_plan','med.clinical_records','med.observations','med.external_practitioners','med.patient_permissions','med.coordination_cover'],
   'med.calendar': ['med.calendar','med.calendar_availability'],
   'med.referrals': ['med.referrals','med.referral_detail'],
   'med.my_actions': ['med.my_actions','med.discharge_followup','med.review_plan','med.legacy_followup'],
-  'med.coordination_consent': ['med.coordination_consent','med.coordination_policies']
+  'med.coordination_consent': ['med.coordination_consent','med.coordination_policies'],
+  'auth.account_activity': ['auth.account_activity']
 } %}
 {% macro workspace_links(mobile=false) -%}
 <nav aria-label="{{ 'Mobile workspace navigation' if mobile else 'Workspace navigation' }}">

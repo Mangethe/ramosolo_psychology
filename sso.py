@@ -175,6 +175,9 @@ def confirm():
             return failure()
         db.session.add(FederatedIdentity(issuer=row.issuer, subject=row.subject, user_id=user.id))
         user.session_version += 1
+        import account_activity
+        account_activity.record(user, 'account_identity_provider_linked_success',
+                                'identity-linked:' + digest(row.issuer + '\n' + row.subject))
         enqueue(user, 'change', 'sso:' + digest(row.issuer + '\n' + row.subject),
                 detail='An identity provider was linked.')
         try:

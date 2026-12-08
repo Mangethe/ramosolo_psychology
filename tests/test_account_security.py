@@ -13,15 +13,15 @@ import multi_factor
 import portal_sessions
 import security_email
 from extensions import db
-from models import AccountVerification, Authenticator, Institution, Membership, PortalSession, SecurityEmail
+from models import AccountVerification, Authenticator, Institution, Membership, PortalSession, SecurityEmail, AuditEvent
 from test_medical import as_user, env
 
 
 PASSWORD = 'Testing-password-123'
 
 
-def password_login(client, role='patient', **kwargs):
-    return client.post('/auth/login', data={'email': role + '@example.test', 'password': PASSWORD}, **kwargs)
+def password_login(client, role='patient', password=PASSWORD, **kwargs):
+    return client.post('/auth/login', data={'email': role + '@example.test', 'password': password}, **kwargs)
 
 
 def copy_cookie(app, client):
@@ -44,7 +44,7 @@ def jobs(kind):
 
 
 def test_polling_idle_absolute_and_logout_across_copied_cookies(env, monkeypatch):
-    app = env[0]
+    app, users = env[0], env[1]
     now = [int(time.time())]
     monkeypatch.setattr(portal_sessions, 'clock', lambda: now[0])
     app.config.update(WTF_CSRF_ENABLED=True, AUTH_IDLE_TIMEOUT=timedelta(seconds=30),
@@ -78,6 +78,11 @@ def test_polling_idle_absolute_and_logout_across_copied_cookies(env, monkeypatch
     assert client.post('/auth/logout', headers={'X-CSRFToken': token, 'Accept': 'application/json'}).status_code == 204
     assert copied.get('/auth/session-status').status_code == 401
     assert copied.get('/med').status_code == 302
+    events = {row.action for row in db.session.scalars(select(AuditEvent).where(
+        AuditEvent.resource_type == 'account', AuditEvent.resource_id ==  users['patient'].id))}
+    assert 'account_sign_in_success' in events
+    assert 'account_logout_success' in events
+    assert 'account_session_expiry_observed' in events
 
 
 def test_idle_without_extension_revokes_access_and_institution_rotation_rejects_old_cookie(env, monkeypatch):
@@ -206,20 +211,29 @@ def test_mfa_replay_recovery_rate_limit_and_recent_proof(env, monkeypatch):
     response = client.post('/auth/mfa', data={'code': code})
     recovery = re.search(rb'<li><code>([A-Za-z0-9_-]{22})</code></li>', response.data)[1].decode()
     assert secret.encode() not in db.session.get(Authenticator, users['dr'].id).encrypted_secret
+    events = {row.action for row in db.session.scalars(select(AuditEvent).where(
+        AuditEvent.resource_type == 'account', AuditEvent.resource_id == users['dr'].id))}
+    assert {'account_authenticator_enrolled_success', 'account_recovery_codes_issued_success'} <= events
     assert pending_copy.get('/auth/mfa').headers['Location'].endswith('/auth/login')
+    now[0] += 30
+    proof = pyotp.TOTP(secret).at(now[0])
     assert client.post('/auth/security', data={'action': 'password', 'password': PASSWORD,
-        'new_password': 'New-password-synthetic', 'confirm_password': 'New-password-synthetic'}).status_code == 302
-    assert users['dr'].check_password(PASSWORD)
+        'code': proof, 'new_password': 'New-password-synthetic',
+        'confirm_password': 'New-password-synthetic'}).status_code == 302
+    assert users['dr'].check_password('New-password-synthetic')
+    assert 'account_password_change_success' in {row.action for row in db.session.scalars(
+        select(AuditEvent).where(AuditEvent.resource_type == 'account',
+                                 AuditEvent.resource_id == users['dr'].id))}
     client.post('/auth/logout')
-    password_login(client, 'dr')
+    password_login(client, 'dr', password='New-password-synthetic')
     assert b'The code could not be accepted' in client.post('/auth/mfa', data={'code': code}).data
     assert client.get('/med').status_code == 302
     assert client.post('/auth/mfa', data={'code': recovery}).headers['Location'].endswith('/med')
     client.post('/auth/logout')
-    password_login(client, 'dr')
+    password_login(client, 'dr', password='New-password-synthetic')
     for _ in range(5):
         assert b'The code could not be accepted' in client.post('/auth/mfa', data={'code': recovery}).data
-    password_login(client, 'dr')
+    password_login(client, 'dr', password='New-password-synthetic')
     now[0] += 30
     assert b'The code could not be accepted' in client.post('/auth/mfa', data={'code': pyotp.TOTP(secret).at(now[0])}).data
     assert client.get('/med').status_code == 302

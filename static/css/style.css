@@ -503,3 +503,12 @@ section[id]{scroll-margin-top:24px}
 .board-counts{margin:12px 0}
 .document-image{display:block;max-width:100%;height:auto;margin-block:1rem}
 .workspace-main .panel details + details{margin-top:.5rem}
+
+.breadcrumb ol{display:flex;flex-wrap:wrap;gap:.5rem;list-style:none;margin:0;padding:0}
+.breadcrumb li+li::before{content:"/";margin-right:.5rem;color:#718096}
+.breadcrumb a{color:inherit;text-underline-offset:.2em}
+.breadcrumb a:focus-visible,.pagination button:focus-visible{outline:3px solid #087f8c;outline-offset:3px}
+.pagination{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:1rem}
+.patient-page-form{margin:0}
+#patient-search-results[aria-busy="true"]{opacity:.65}
+@media(max-width:640px){.breadcrumb ol{font-size:.875rem}#patient-search-form{display:grid;grid-template-columns:1fr auto;gap:.5rem}#patient-search-form input{min-width:0}#patient-search-results .table-wrap{overflow-x:auto}}

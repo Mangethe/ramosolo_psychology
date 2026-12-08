@@ -1,0 +1,8 @@
+{% extends 'portal.html' %}
+{% block title %}Account activity{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">YOUR ACCOUNT</p><h1>Account activity.</h1><p class="muted">Recent security changes and sign-in events for this account and institution.</p></div></div>
+<section class="panel table-wrap"><table><caption class="sr-only">Account activity; times shown in South African Standard Time</caption><thead><tr><th scope="col">When (SAST)</th><th scope="col">Action</th><th scope="col">Outcome</th><th scope="col">Details</th></tr></thead><tbody>
+{% for event in events %}{% set label,outcome,description=activity_detail(event.action) %}<tr><td>{{ event.created_at|localtime }}</td><td>{{ label }}</td><td>{{ outcome }}</td><td>{{ description }}</td></tr>{% else %}<tr><td colspan="4" class="empty">No account activity has been recorded yet.</td></tr>{% endfor %}
+</tbody></table></section>
+{% endblock %}

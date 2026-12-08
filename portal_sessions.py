@@ -61,7 +61,16 @@ def load_session(user_identity):
         return None
     row = db.session.get(PortalSession, digest(token), populate_existing=True)
     now = clock()
-    if not row or now >= deadlines(row)[0] or not row.started_at <= row.last_seen_at <= now:
+    if not row:
+        return None
+    if now >= deadlines(row)[0]:
+        user = db.session.get(User, row.user_id)
+        if user and user.get_id() == user_identity:
+            import account_activity
+            account_activity.record(user, 'account_session_expiry_observed', row.token_hash)
+            db.session.commit()
+        return None
+    if not row.started_at <= row.last_seen_at <= now:
         return None
     user = db.session.get(User, row.user_id, populate_existing=True)
     if (not user or not user.enabled or user.get_id() != user_identity or
@@ -87,6 +96,8 @@ def rotate(user, institution_id):
     if claimed != 1:
         db.session.rollback()
         return False
+    import account_activity
+    account_activity.record(user, 'account_session_revoked_success', row.token_hash)
     token = create_session(user, started_at=row.started_at, absolute_at=row.absolute_expires_at,
                            mfa_at=row.mfa_at, mfa_method=row.mfa_method)
     db.session.commit()
@@ -107,9 +118,14 @@ def extend(row):
     return updated
 
 
-def sign_out():
+def sign_out(activity=None):
     row = getattr(g, 'portal_session', None)
     if row is not None:
+        if activity:
+            user = db.session.get(User, row.user_id)
+            if user:
+                import account_activity
+                account_activity.record(user, activity, row.token_hash)
         db.session.execute(delete(PortalSession).where(PortalSession.token_hash == row.token_hash))
     pending = session.get('mfa_pending')
     if isinstance(pending, str) and len(pending) == 43:

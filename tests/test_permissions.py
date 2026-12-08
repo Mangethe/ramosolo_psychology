@@ -7,7 +7,8 @@ from extensions import db
 from models import (Patient, Membership, PatientPermission, CareAssignment, ClinicalRecord,
                     NursingObservation, ExternalPractitioner, AuditEvent, User, ContinuityEvent,
                     PatientPreference, CarePlan)
-from test_medical import env, as_user
+from models.models_overview import PatientOverview
+from test_medical import env, as_user, login_fixture
 from test_continuity import approve, plan_form, create_event, event, submit, consent
 
 
@@ -47,6 +48,142 @@ def test_every_role_matrix_and_default_clinical_isolation(env,role):
         assert b'Synthetic observed context' not in client.get('/med/charts/continuity').data
         assert client.post(f'/med/patients/{p.id}/permissions',data={}).status_code==403
     assert client.post('/med/exports',data={'resource':'diagnoses'}).status_code==(200 if role=='dr' else 404 if role=='admin' else 403)
+
+
+def test_roles_page_limits_non_admin_to_own_roles_in_selected_institution(env):
+    app, users, patients, *_ = env
+    institution_id = patients[0].institution_id
+    db.session.add_all([
+        Membership(user_id=users['nurse'].id, institution_id=patients[2].institution_id, role='admin'),
+    ])
+    db.session.commit()
+    client = app.test_client()
+    login_fixture(client, users['nurse'], institution_id=institution_id)
+
+    response = client.get('/med/permissions')
+    assert response.status_code == 200
+    assert b'Nurse' in response.data
+    assert b'1 patient assignment' in response.data
+    assert b'Administrator' not in response.data
+    assert b'Explicitly assigned patients' not in response.data
+    assert b'No default clinical access' not in response.data
+    assert b'Test foreign' not in response.data
+
+
+def test_patient_search_scopes_before_filtering_and_posts_without_query_string(env):
+    app, users, patients, *_ = env
+    own = patients[0]
+    db.session.add(PatientOverview(patient_id=own.id, institution_id=own.institution_id,
+                                   first_names='SYNTHETICFIRST', surname='SYNTHETICSURNAME',
+                                   preferred_name='SYNTHETICPREFERRED'))
+    db.session.commit()
+    client = as_user(env, 'dr')
+    response = client.post('/med/patients/search', data={'q': 'SYNTHETICPREFERRED'})
+    assert response.status_code == 200
+    assert b'SYNTHETICFIRST' not in response.data
+    assert own.name.encode() in response.data
+    assert 'no-store' in response.headers.get('Cache-Control', '')
+    assert response.request.path == '/med/patients/search'
+    foreign = patients[2]
+    db.session.add(PatientOverview(patient_id=foreign.id, institution_id=foreign.institution_id,
+                                   first_names='CROSSINSTITUTIONMATCH'))
+    db.session.commit()
+    excluded = client.post('/med/patients/search', data={'q': 'CROSSINSTITUTIONMATCH'})
+    assert b'>CROSSINSTITUTIONMATCH<' not in excluded.data
+    assert as_user(env, 'patient').post('/med/patients/search', data={'q': 'x'}).status_code == 403
+
+
+def test_patient_search_result_contains_no_email_or_identification(env):
+    app, users, patients, *_ = env
+    own = patients[0]
+    own.email = 'private-search-email@example.test'
+    db.session.add(PatientOverview(patient_id=own.id, institution_id=own.institution_id,
+                                   identification_value='SYNTHETIC-ID-DO-NOT-RETURN'))
+    db.session.commit()
+    response = as_user(env, 'dr').post('/med/patients/search', data={'q': own.reference})
+    assert response.status_code == 200
+    assert b'private-search-email' not in response.data
+    assert b'SYNTHETIC-ID' not in response.data
+
+
+def test_patient_search_pagination_applies_inside_scoped_search(env):
+    app, users, patients, *_ = env
+    own = patients[0]
+    db.session.add_all(Patient(institution_id=own.institution_id, doctor_id=own.doctor_id,
+                               name=f'PAGINATIONMARKER {number}') for number in range(30))
+    db.session.commit()
+    response = as_user(env, 'dr').post('/med/patients/search', data={
+        'q': 'PAGINATIONMARKER', 'page': '2'})
+    assert response.status_code == 200
+    assert b'Page 2 of 2' in response.data
+    assert response.data.count(b'class="patient-link"') == 5
+
+
+def test_breadcrumbs_use_named_scoped_ancestors_and_current_page_text(env):
+    p = env[2][0]
+    response = as_user(env, 'dr').get(f'/med/patients/{p.id}')
+    assert response.status_code == 200
+    assert b'<nav class="breadcrumb" aria-label="Breadcrumb">' in response.data
+    assert b'href="/med/patients"' in response.data
+    assert b'aria-current="page">Patient record</span>' in response.data
+    patient = as_user(env, 'patient').get('/med/appointments')
+    assert patient.status_code == 200
+    assert b'href="/med/patients"' not in patient.data
+
+
+def test_account_activity_is_own_user_and_institution_scoped(env):
+    app, users, patients, *_ = env
+    import account_activity
+    from sqlalchemy import text
+    db.session.execute(text('ALTER TABLE audit_events ADD COLUMN event_key VARCHAR(64)'))
+    db.session.execute(text('CREATE UNIQUE INDEX uq_audit_events_event_key '
+                            'ON audit_events(event_key) WHERE event_key IS NOT NULL'))
+    own_institution = patients[0].institution_id
+    db.session.add(Membership(user_id=users['dr'].id,
+                              institution_id=patients[2].institution_id, role='dr'))
+    db.session.commit()
+    account_activity.record(users['dr'], 'account_sign_in_success', 'synthetic-rolled-back')
+    db.session.rollback()
+    assert db.session.scalar(select(func.count(AuditEvent.id)).where(
+        AuditEvent.resource_type == 'account', AuditEvent.resource_id == users['dr'].id)) == 0
+    account_activity.record(users['dr'], 'account_sign_in_success', 'synthetic-login-a')
+    account_activity.record(users['dr'], 'account_sign_in_success', 'synthetic-login-a')
+    account_activity.record(users['dr'], 'account_logout_success', 'synthetic-login-a')
+    account_activity.record(users['nurse'], 'account_sign_in_success', 'synthetic-login-a')
+    db.session.commit()
+    assert db.session.scalar(select(func.count(AuditEvent.id)).where(
+        AuditEvent.resource_type == 'account')) == 5
+    from test_medical import login_fixture
+    client = app.test_client()
+    login_fixture(client, users['dr'], institution_id=own_institution)
+    response = client.get('/auth/activity')
+    assert response.status_code == 200
+    assert b'Sign-in' in response.data and b'Successful' in response.data
+    assert response.data.count(b'Sign-in') == 1
+    assert b'Sign-out' in response.data
+    assert b'synthetic-login' not in response.data
+
+
+def test_authorised_admin_keeps_institution_permission_matrix(env):
+    response = as_user(env, 'admin').get('/med/permissions')
+    assert response.status_code == 200
+    assert b'Doctor / psychologist' in response.data
+    assert b'Administrator' in response.data
+    assert b'Every permission also requires' in response.data
+
+
+@pytest.mark.parametrize(('role', 'own', 'other_roles'), [
+    ('dr', b'Doctor / psychologist', (b'Nurse</h2>', b'Doctor assistant</h2>', b'Administrator</td>', b'Patient</h2>')),
+    ('nurse', b'Nurse</h2>', (b'Doctor / psychologist</td>', b'Doctor assistant</h2>', b'Administrator</td>', b'Patient</h2>')),
+    ('dr_assist', b'Doctor assistant</h2>', (b'Doctor / psychologist</td>', b'Nurse</h2>', b'Administrator</td>', b'Patient</h2>')),
+    ('patient', b'Patient</h2>', (b'Doctor / psychologist</td>', b'Nurse</h2>', b'Doctor assistant</h2>', b'Administrator</td>')),
+])
+def test_non_admin_role_display_excludes_other_role_matrix_rows(env, role, own, other_roles):
+    response = as_user(env, role).get('/med/permissions')
+    assert response.status_code == 200 and own in response.data
+    assert b'Every permission also requires' not in response.data
+    for forbidden in other_roles:
+        assert forbidden not in response.data
 
 
 @pytest.mark.parametrize('role',['dr','nurse','dr_assist','patient','admin'])
