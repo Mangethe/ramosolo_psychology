@@ -7,7 +7,8 @@ from medical_services import parse_local, utcnow
 from models import Appointment, CareAssignment, ClinicalRecord, Membership, Patient, User
 from models.models_overview import (AppointmentClassification, DIAGNOSIS_STATUSES, DISCIPLINES, FORMATS,
     DiagnosisReview, ExternalVisit, PatientOverview, PractitionerDiscipline)
-from overview_services import admissions, appointment_overview, diagnosis_reviews, practitioners, scope
+from overview_services import (admissions, appointment_overview, diagnosis_management,
+    diagnosis_reviews, practitioners, scope)
 from . import bp
 
 
@@ -57,9 +58,14 @@ def overview_context(patient):
     admission_rows = admissions(patient) if role != 'dr_assist' else []
     diagnoses = diagnosis_reviews(patient, released_only=role == 'patient') if (
         role == 'patient' or can_patient(patient.id, 'diagnoses')) else None
+    diagnosis_records = None
+    diagnosis_review_history = {}
+    if role != 'patient' and can_patient(patient.id, 'diagnoses'):
+        diagnosis_records, diagnosis_review_history = diagnosis_management(patient)
     return dict(profile=profile, team=team, visits=visits, reports=reports, disciplines=DISCIPLINES,
         assigned_nurses=assigned_nurses, team_names={row.id: row.name for row, _ in team},
         formats=FORMATS, diagnoses=diagnoses, admission_rows=admission_rows,
+        diagnosis_records=diagnosis_records, diagnosis_review_history=diagnosis_review_history,
         current_admission=next((row for row in admission_rows if row.discharged_at is None), None),
         past_admission=next((row for row in admission_rows if row.discharged_at is not None), None))
 
@@ -67,6 +73,9 @@ def overview_context(patient):
 @bp.get('/med/patients/<int:patient_id>/overview')
 @require_roles('patient', 'dr', 'dr_assist', 'nurse', 'admin')
 def overview(patient_id):
+    if not current_app.config['PATIENT_OVERVIEW_ENABLED']:
+        accessible_patient(patient_id)
+        return render_template('medical/overview_disabled.html')
     enabled()
     patient = accessible_patient(patient_id)
     context = overview_context(patient)
@@ -78,10 +87,6 @@ def overview(patient_id):
         context['external_bookings'] = list(db.session.scalars(select(ExternalVisit).where(*scope(ExternalVisit, patient),
             ExternalVisit.source == 'practice_confirmed', ExternalVisit.practitioner_id.in_(context['team_names']))
             .order_by(ExternalVisit.starts_at.desc(), ExternalVisit.id.desc()).limit(30)))
-        context['records'] = list(db.session.scalars(select(ClinicalRecord).where(
-            *scope(ClinicalRecord, patient), ClinicalRecord.kind == 'diagnoses').order_by(ClinicalRecord.id.desc())))
-        context['reviews'] = list(db.session.scalars(select(DiagnosisReview).where(
-            *scope(DiagnosisReview, patient)).order_by(DiagnosisReview.id.desc())))
         context['internal'] = list(db.session.scalars(select(Appointment).where(Appointment.patient_id == patient.id,
             appointment_institution(patient.institution_id), Appointment.doctor_id == current_user.id)
             .order_by(Appointment.starts_at.desc()).limit(30)))

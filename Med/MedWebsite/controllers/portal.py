@@ -6,13 +6,14 @@ from sqlalchemy.exc import IntegrityError
 from extensions import db
 from models import Patient, Appointment, Admission, Membership, CareAssignment, User
 from access import (appointment_assignment, appointment_institution, require_roles, require_capability, patient_scope,
-                    accessible_patient, audit, audit_views, ROLE_MATRIX)
+                    accessible_patient, audit, audit_views, ROLE_MATRIX, can_patient)
 from medical_services import SERVICES, utcnow, parse_local, statistics, doctors, TZ
 from . import bp
 from continuity_services import current_plan, record_event, archive_events
 from intake_services import claim_submission, form_key
 from dashboard_actions import next_actions
 from models.models_overview import PatientOverview
+from overview_services import diagnosis_management
 
 ALL = tuple(ROLE_MATRIX)
 STAFF = tuple(role for role, permissions in ROLE_MATRIX.items() if 'operational' in permissions)
@@ -185,8 +186,13 @@ def patient_detail(patient_id):
         Membership.institution_id == g.membership.institution_id, Membership.role == 'nurse',
         Membership.enabled.is_(True), User.enabled.is_(True))))
     assigned = set(db.session.scalars(select(CareAssignment.nurse_id).where(CareAssignment.patient_id == patient.id)))
+    diagnosis_records = None
+    diagnosis_review_history = {}
+    if current_app.config['PATIENT_OVERVIEW_ENABLED'] and can_patient(patient.id, 'diagnoses'):
+        diagnosis_records, diagnosis_review_history = diagnosis_management(patient)
     return render_template('medical/patient.html', patient=patient, appointments=appointments,
-        admissions=admissions, nurses=nurses, assigned=assigned)
+        admissions=admissions, nurses=nurses, assigned=assigned, diagnosis_records=diagnosis_records,
+        diagnosis_review_history=diagnosis_review_history)
 
 
 @bp.post('/med/patients/<int:patient_id>/care-team')

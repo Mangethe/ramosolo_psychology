@@ -49,27 +49,8 @@
 </details>
 {% endif %}
 {% include 'medical/_overview_summary.html' %}
+{% if diagnosis_records is not none %}{% include 'medical/_diagnosis_management.html' %}{% endif %}
 {% if membership.role == 'dr' %}
-<section class="panel">
-  <h2>Manage diagnosis releases</h2>
-  <p>Enter patient-facing wording for each diagnosis you choose to release.</p>
-  <p><a href="{{ url_for('med.clinical_records', patient_id=patient.id, kind='diagnoses') }}">Clinician-recorded diagnoses</a></p>
-  {% for record in records %}
-  <details><summary>Diagnosis record {{ record.id }} · {{ record.created_at|localtime }}</summary>
-    <p>{{ record.content }}</p>
-    <form class="form-grid" method="post" action="{{ url_for('med.review_diagnosis', patient_id=patient.id, record_id=record.id) }}">
-      {{ token() }}
-      <label>Status<select name="status"><option value="active">Active</option><option value="resolved">Resolved</option><option value="entered_in_error">Entered in error</option></select></label>
-      <label>Patient-facing wording<input name="release_text" maxlength="240"></label>
-      <button class="button" name="action" value="withhold">Save as withheld</button>
-      <button class="button outline" name="action" value="release">Release to patient</button>
-    </form>
-    {% for review in reviews if review.record_id == record.id %}
-    <p>{{ review.created_at|localtime }} · {{ review.status|replace('_', ' ') }} · {{ 'Released' if review.release_text else 'Withheld' }}</p>
-    {% endfor %}
-  </details>
-  {% else %}<p>No clinician-recorded diagnoses.</p>{% endfor %}
-</section>
 <section class="panel">
   <h2>Appointment classifications</h2>
   <p><a href="{{ url_for('med.external_practitioners', patient_id=patient.id) }}">Manage external practitioner references</a></p>

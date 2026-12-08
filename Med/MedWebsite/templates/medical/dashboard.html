@@ -99,6 +99,12 @@
     </aside>
     {% endif %}
   </div>
+  {% if is_patient and not overview_enabled %}
+  <section class="panel" role="status" aria-labelledby="patient-overview-unavailable-title">
+    <h2 id="patient-overview-unavailable-title">Shared clinical information unavailable</h2>
+    <p>The patient overview is currently disabled. Diagnoses and other clinical information are not shown here.</p>
+  </section>
+  {% endif %}
   {% if overview_enabled %}{% include 'medical/_dashboard_details.html' %}{% endif %}
   {% if task_links %}
   <section class="panel" aria-labelledby="dashboard-next-actions">

@@ -18,8 +18,31 @@ def diagnosis_reviews(patient, released_only=False):
         DiagnosisReview.id.in_(reviews), *scope(ClinicalRecord, patient), ClinicalRecord.kind == 'diagnoses',
         ClinicalRecord.id.not_in(superseded))
     if released_only:
-        query = query.where(DiagnosisReview.release_text.is_not(None), DiagnosisReview.status != 'entered_in_error')
+        query = query.where(DiagnosisReview.release_text.is_not(None),
+            func.length(func.trim(DiagnosisReview.release_text)) > 0,
+            DiagnosisReview.status != 'entered_in_error')
     return list(db.session.scalars(query.order_by(DiagnosisReview.id.desc())))
+
+
+def diagnosis_management(patient):
+    """Return scoped diagnosis records and their review history for authorised staff views."""
+    superseded = select(ClinicalWorkflow.parent_id).where(*scope(ClinicalWorkflow, patient),
+        ClinicalWorkflow.kind == 'diagnoses', ClinicalWorkflow.parent_id.is_not(None),
+        ClinicalWorkflow.record_id.is_not(None))
+    records = list(db.session.scalars(select(ClinicalRecord).where(
+        ClinicalRecord.institution_id == patient.institution_id,
+        ClinicalRecord.patient_id == patient.id,
+        ClinicalRecord.kind == 'diagnoses', ClinicalRecord.id.not_in(superseded)
+    ).order_by(ClinicalRecord.id.desc())))
+    history = {record.id: [] for record in records}
+    if history:
+        rows = db.session.scalars(select(DiagnosisReview).where(
+            DiagnosisReview.institution_id == patient.institution_id,
+            DiagnosisReview.patient_id == patient.id,
+            DiagnosisReview.record_id.in_(history)).order_by(DiagnosisReview.record_id, DiagnosisReview.id))
+        for row in rows:
+            history[row.record_id].append(row)
+    return records, history
 
 
 def practitioners(patient):

@@ -44,7 +44,7 @@
 <section class="panel">
   <h2>{{ 'Released diagnoses' if membership.role == 'patient' else 'Diagnosis reviews' }}</h2>
   <ul>{% for review in diagnoses %}
-    <li>{{ review.release_text or 'Withheld' }} · {{ review.status|replace('_', ' ')|capitalize }}{% if membership.role != 'patient' %} · Record {{ review.record_id }}{% endif %}</li>
-  {% else %}<li>No diagnoses {{ 'released' if membership.role == 'patient' else 'reviewed' }}.</li>{% endfor %}</ul>
+    <li>{% if membership.role == 'patient' %}{{ review.release_text }}{% else %}{{ review.release_text or 'Withheld' }} · {{ review.status|replace('_', ' ')|capitalize }} · Record {{ review.record_id }}{% endif %}</li>
+  {% else %}<li>{% if membership.role == 'patient' %}No diagnoses have been shared with you yet.{% else %}No diagnoses have been reviewed.{% endif %}</li>{% endfor %}</ul>
 </section>
 {% endif %}

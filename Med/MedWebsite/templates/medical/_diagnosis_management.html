@@ -1,0 +1,77 @@
+<section class="panel diagnosis-panel" id="patient-diagnoses" aria-labelledby="patient-diagnoses-title">
+  <h2 id="patient-diagnoses-title">Diagnoses</h2>
+  {% if membership.role == 'dr' %}
+  <p>Patient sharing is withheld until you explicitly release approved wording.</p>
+  {% endif %}
+  {% for record in diagnosis_records %}
+  {% set history = diagnosis_review_history.get(record.id, []) %}
+  {% set latest = history[-1] if history else none %}
+  {% set released = latest and latest.release_text and latest.status != 'entered_in_error' %}
+  <article class="diagnosis-entry" aria-labelledby="diagnosis-record-{{ record.id }}">
+    <h3 id="diagnosis-record-{{ record.id }}">Diagnosis record {{ record.id }}</h3>
+    <p><strong>Recorded:</strong> {{ record.created_at|localtime }}</p>
+    <p><strong>Clinical diagnosis:</strong> {{ record.content }}</p>
+    <p><strong>Patient visibility:</strong> {{ 'Released' if released else 'Withheld' }}</p>
+    {% if released %}
+    <blockquote class="diagnosis-release-wording">
+      <strong>Current patient-facing wording</strong>
+      <p>{{ latest.release_text }}</p>
+    </blockquote>
+    {% endif %}
+    <details class="diagnosis-history">
+      <summary>Review history{% if history %} ({{ history|length }}){% endif %}</summary>
+      {% if history %}
+      <ol>
+        {% for review in history %}
+        <li>
+          <time datetime="{{ review.created_at.isoformat() }}">{{ review.created_at|localtime }}</time>
+          · {{ review.status|replace('_', ' ')|capitalize }}
+          · {{ 'Released' if review.release_text and review.status != 'entered_in_error' else 'Withheld' }}
+          {% if review.release_text and review.status != 'entered_in_error' %}
+          <blockquote><strong>Patient-facing wording</strong><p>{{ review.release_text }}</p></blockquote>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ol>
+      {% else %}<p>No review has been recorded. This diagnosis is withheld from patients.</p>{% endif %}
+    </details>
+    {% if membership.role == 'dr' %}
+    {% if not latest or latest.status != 'entered_in_error' %}
+    <form class="form-grid diagnosis-action" method="post"
+          action="{{ url_for('med.review_diagnosis', patient_id=patient.id, record_id=record.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <h4>Release approved wording</h4>
+      <label>Diagnosis status
+        <select name="status">
+          {% for value, label in [('active', 'Active'), ('resolved', 'Resolved')] %}
+          <option value="{{ value }}"{% if (latest.status if latest else 'active') == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Patient-facing wording
+        <textarea name="release_text" maxlength="240" required></textarea>
+      </label>
+      <button class="button" name="action" value="release">Release approved wording</button>
+    </form>
+    {% endif %}
+    <form class="form-grid diagnosis-action" method="post"
+          action="{{ url_for('med.review_diagnosis', patient_id=patient.id, record_id=record.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <h4>{{ 'Withdraw patient sharing' if released else 'Keep diagnosis withheld' }}</h4>
+      <label>Diagnosis status
+        <select name="status">
+          {% for value, label in [('active', 'Active'), ('resolved', 'Resolved'), ('entered_in_error', 'Entered in error')] %}
+          <option value="{{ value }}"{% if (latest.status if latest else 'active') == value %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="button outline" name="action" value="withhold">
+        {{ 'Withdraw patient sharing' if released else 'Keep withheld' }}
+      </button>
+    </form>
+    {% endif %}
+  </article>
+  {% else %}
+  <p>No clinician-recorded diagnoses.</p>
+  {% endfor %}
+</section>

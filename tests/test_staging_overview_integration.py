@@ -110,8 +110,12 @@ def portal_checks(app, clients, overview):
         docs = '/med/patients/1/documents'
         assert client.get(docs).status_code == (200 if overview else 404)
         overview_path = '/med/patients/1/overview'
-        assert client.get(overview_path).status_code == (200 if overview else 404)
-        if overview and role != 'admin':
+        overview_response = client.get(overview_path)
+        assert overview_response.status_code == 200
+        if not overview:
+            assert b'patient overview is currently disabled' in overview_response.data
+            assert b'No diagnosis or other clinical information is shown' in overview_response.data
+        if role != 'admin':
             assert client.get('/med/patients/2/overview').status_code == 404
         if overview and role == 'dr':
             assert client.post(docs, data={'csrf_token': csrf(client.get(docs)),
