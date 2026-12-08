@@ -1,5 +1,8 @@
-{% extends 'portal.html' %}{% block content %}
-<h1>Roles and permissions</h1><p>Every permission also requires an active medical-institution membership and patient scope. Account management never grants clinical access. Unknown permissions are denied.</p>
+{% extends 'portal.html' %}
+{% block content %}
+{% if admin_view %}
+<h1>Roles and permissions</h1>
+<p>Every permission also requires an active medical-institution membership and patient scope. Account management never grants clinical access. Unknown permissions are denied.</p>
 <section class="panel table-wrap"><table><thead><tr><th>Role</th><th>Operational access</th><th>Clinical access and actions</th></tr></thead><tbody>
 <tr><td>Doctor / psychologist</td><td>Assigned patients</td><td>Author diagnoses, care plans, notes and clinical events for assigned patients. Issue and revoke explicit patient permissions. Export assigned records.</td></tr>
 <tr><td>Nurse</td><td>Explicitly assigned patients</td><td>Read only clinician-permitted care information. Record observations; own observations are visible to their author and the assigned clinician. Complete or escalate assigned follow-ups only when authorized to view them. No diagnosis, clinical-event or care-plan authorship. No psychotherapy-note access or exports.</td></tr>
@@ -9,4 +12,18 @@
 </tbody></table></section>
 <p>Clinical grants expire in effect when revoked, membership or authorizing clinician is disabled, the treating doctor changes, or a nurse's care assignment is removed. Account administrators cannot grant themselves clinical permissions. Referenced treating psychiatrists have no login or portal rights.</p>
 <p>Sensitive views, drill-downs, exports and changes record actor, record ID, action and timestamp in the activity log. Clinical text stays in authorized records, outside activity logs.</p>
-<section class="panel"><h2>Connected care coordination</h2><p>Doctors sign off discharge planning, actual care-plan reviews and referral completion for assigned patients. Nurses record contacts and escalate only their assigned or covering tasks; this grants no diagnostic authority. Doctor assistants track administrative referral and scheduling states. Admins oversee operational status and assignment but cannot sign off clinical work. Private referral and review content requires clinical-note permission. Patients see only explicitly shared actions and a published plan with purpose-specific sharing consent. The primary clinician may issue time-limited, workflow-specific covering-clinician assignments. These confer no general diagnosis or psychotherapy access and admins cannot issue them. New modules offer no attachments or external transmissions.</p></section>{% endblock %}
+<section class="panel"><h2>Connected care coordination</h2><p>Doctors sign off discharge planning, actual care-plan reviews and referral completion for assigned patients. Nurses record contacts and escalate only their assigned or covering tasks; this grants no diagnostic authority. Doctor assistants track administrative referral and scheduling states. Admins oversee operational status and assignment but cannot sign off clinical work. Private referral and review content requires clinical-note permission. Patients see only explicitly shared actions and a published plan with purpose-specific sharing consent. The primary clinician may issue time-limited, workflow-specific covering-clinician assignments. These confer no general diagnosis or psychotherapy access and admins cannot issue them. New modules offer no attachments or external transmissions.</p></section>
+{% else %}
+<div class="page-heading"><div><p class="eyebrow">{{ institution.name }}</p><h1>Your roles and access.</h1><p class="muted">Only your active roles and assignments in this institution are shown here.</p></div></div>
+{% for role in own_roles %}
+<section class="panel" aria-labelledby="role-{{ loop.index }}">
+  <h2 id="role-{{ loop.index }}">{{ role.label }}</h2>
+  <p>{{ role.assignment_count }} patient assignment{{ '' if role.assignment_count == 1 else 's' }} in this institution.</p>
+  <h3>Permissions</h3>
+  <ul>{% for permission in role.permissions %}<li>{{ permission }}</li>{% else %}<li>No active permissions.</li>{% endfor %}</ul>
+</section>
+{% else %}
+<section class="panel"><p class="empty">No active role is available in this institution.</p></section>
+{% endfor %}
+{% endif %}
+{% endblock %}

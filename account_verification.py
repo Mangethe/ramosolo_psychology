@@ -100,6 +100,11 @@ def confirm(token):
             enqueue(user, 'change', 'email-old:' + identifier, recipient=previous_email,
                     detail='The sign-in email address changed.')
             enqueue(user, 'change', 'email-new:' + identifier, detail='The sign-in email address changed.')
+            import account_activity
+            account_activity.record(user, 'account_email_change_success',
+                                    'email-confirmed:' + identifier)
+            account_activity.record(user, 'account_session_revoked_success',
+                                    'email-sessions:' + identifier)
         welcome_if_active(user)
         db.session.commit()
     except IntegrityError:

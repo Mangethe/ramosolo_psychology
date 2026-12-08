@@ -16,7 +16,7 @@
     {% set role=membership.role if membership else '' %}
     <div class="workspace">
       <header class="workspace-header">
-        <span class="breadcrumb">Practice portal <span>/</span> {{ roles.get(role,'Member') }}</span>
+        <nav class="breadcrumb" aria-label="Breadcrumb"><ol>{% for crumb in portal_breadcrumbs() %}<li>{% if crumb.url %}<a href="{{ crumb.url }}">{{ crumb.label }}</a>{% else %}<span aria-current="page">{{ crumb.label }}</span>{% endif %}</li>{% endfor %}</ol></nav>
         <div class="account"><span class="avatar" aria-hidden="true">{{ current_user.name[:1] }}</span><span>{{ current_user.name }}<small>{{ roles.get(role,'Member') }}</small></span><form action="{{ url_for('auth.logout') }}" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="logout">Sign out</button></form></div>
       </header>
       <main id="main" class="workspace-main" tabindex="-1">

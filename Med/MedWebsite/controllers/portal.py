@@ -1,7 +1,7 @@
 from datetime import datetime, time, timedelta, timezone
 from flask import render_template, request, redirect, url_for, flash, g, abort, current_app
 from flask_login import current_user, login_required
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, and_, or_
 from sqlalchemy.exc import IntegrityError
 from extensions import db
 from models import Patient, Appointment, Admission, Membership, CareAssignment, User
@@ -12,6 +12,7 @@ from . import bp
 from continuity_services import current_plan, record_event, archive_events
 from intake_services import claim_submission, form_key
 from dashboard_actions import next_actions
+from models.models_overview import PatientOverview
 
 ALL = tuple(ROLE_MATRIX)
 STAFF = tuple(role for role, permissions in ROLE_MATRIX.items() if 'operational' in permissions)
@@ -90,16 +91,54 @@ def dashboard():
 @bp.get('/med/patients')
 @require_roles(*STAFF)
 def patients():
-    rows = list(db.session.scalars(patient_scope().order_by(Patient.name)))
+    return _patient_search_response('', 1, fragment=False)
+
+
+@bp.post('/med/patients/search')
+@require_roles(*STAFF)
+def search_patients():
+    q = request.form.get('q', '').strip()[:100]
+    page = max(1, min(request.form.get('page', 1, type=int) or 1, 10000))
+    fragment = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
+    response = _patient_search_response(q, page, fragment=fragment)
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['Vary'] = 'Cookie, X-Requested-With'
+    return response
+
+
+def _patient_search_response(q, page, *, fragment):
+    # patient_scope embeds institution, role assignment and patient ownership
+    # before any user supplied search predicate or pagination is applied.
+    scoped = patient_scope()
+    query = scoped.outerjoin(PatientOverview, and_(
+        PatientOverview.patient_id == Patient.id,
+        PatientOverview.institution_id == Patient.institution_id))
+    if q:
+        escaped = q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+        like = f'%{escaped}%'
+        predicates = [Patient.name.ilike(like, escape='\\'),
+                      PatientOverview.first_names.ilike(like, escape='\\'),
+                      PatientOverview.surname.ilike(like, escape='\\'),
+                      PatientOverview.preferred_name.ilike(like, escape='\\')]
+        # Reference is exact-match only (R{institution}-P{patient}); no email,
+        # phone, identification number or clinical data enters search results.
+        import re
+        match = re.fullmatch(r'[rR](\d+)-[pP](\d+)', q)
+        if match:
+            predicates.append(and_(Patient.institution_id == int(match.group(1)),
+                                   Patient.id == int(match.group(2))))
+        query = query.where(or_(*predicates))
+    total = db.session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = list(db.session.scalars(query.order_by(Patient.name, Patient.id)
+                                   .offset((page - 1) * 25).limit(25)))
     _, latest, admitted = statistics(rows, include_admissions=g.membership.role != 'dr_assist',
                                      appointment_filter=appointment_assignment())
-    q = request.args.get('q', '').strip().lower()[:100]
-    if q:
-        rows = [p for p in rows if q in p.name.lower() or q in (p.email or '').lower() or q == p.reference.lower()]
     audit_views('patient', rows)
-    return render_template('medical/patients.html', patients=rows, latest=latest,
+    template = 'medical/_patient_search_results.html' if fragment else 'medical/patients.html'
+    return current_app.make_response(render_template(template, patients=rows, latest=latest,
         admitted=admitted, now=utcnow(), cutoff=utcnow()-timedelta(days=90), q=q,
-        doctors=doctors(g.membership.institution_id), submission_key=form_key())
+        page=page, page_count=max(1, (total + 24) // 25), total=total,
+        doctors=doctors(g.membership.institution_id), submission_key=form_key()))
 
 
 @bp.post('/med/patients')

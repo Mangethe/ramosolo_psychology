@@ -10,6 +10,7 @@ from werkzeug.exceptions import SecurityError
 from extensions import db, login_manager, csrf
 from config import settings
 from security import SecureFlask, configure_security
+from portal_breadcrumbs import portal_breadcrumbs
 
 
 @event.listens_for(Engine, 'connect')
@@ -53,6 +54,8 @@ def create_app(test_config=None):
     login_manager.login_view = 'auth.login'
     login_manager.login_message = 'Please sign in to access your portal.'
     configure_security(app)
+    app.jinja_env.globals['portal_breadcrumbs'] = portal_breadcrumbs
+    app.jinja_env.globals['activity_detail'] = __import__('account_activity').detail
     app.jinja_env.globals['staging_notice'] = app.config['RAMOSOLO_STAGING']
     from Med.MedWebsite.controllers.documents import bp as documents_bp, configure_upload_limit
     configure_upload_limit(app)

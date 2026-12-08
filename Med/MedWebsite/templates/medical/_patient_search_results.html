@@ -1,0 +1,9 @@
+<div class="table-wrap"><table><thead><tr><th>Patient / reference</th><th>Doctor</th><th>Last seen</th><th>Status</th></tr></thead><tbody>
+{% for p in patients %}<tr><td><a class="patient-link" href="{{ url_for('med.patient_detail',patient_id=p.id) }}"><span class="mini-avatar" aria-hidden="true">{{ p.name[:1] }}</span>{{ p.name }}</a><br><small>{{ p.reference }}</small></td><td>{{ p.doctor.name }}</td><td>{{ latest.get(p.id)|localtime('%d %b %Y') }}</td><td><span class="status {{ 'scheduled' if latest.get(p.id) and latest[p.id]>=cutoff else 'neutral' }}">{{ 'Not yet seen' if p.id not in latest else ('Active' if latest[p.id]>=cutoff else 'Inactive') }}</span>{% if p.id in admitted %} <span class="status admitted">Admitted</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="4" class="empty">No patients match this view.</td></tr>{% endfor %}
+</tbody></table></div>
+{% if page_count > 1 %}<nav class="pagination" aria-label="Patient search pages">
+{% if page > 1 %}<form method="post" action="{{ url_for('med.search_patients') }}" class="patient-page-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="page" value="{{ page-1 }}"><button class="button outline" type="submit">Previous</button></form>{% endif %}
+<span>Page {{ page }} of {{ page_count }}</span>
+{% if page < page_count %}<form method="post" action="{{ url_for('med.search_patients') }}" class="patient-page-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="q" value="{{ q }}"><input type="hidden" name="page" value="{{ page+1 }}"><button class="button outline" type="submit">Next</button></form>{% endif %}
+</nav>{% endif %}

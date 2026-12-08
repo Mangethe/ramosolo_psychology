@@ -98,6 +98,11 @@ def toggle_member(member_id):
         abort(404)
     member.enabled = not member.enabled
     user.session_version += 1
+    if not member.enabled:
+        import account_activity
+        account_activity.record(user, 'account_session_revoked_success',
+                                f'membership-revoked:{member.id}:{user.session_version}',
+                                actor_id=current_user.id, memberships=[member])
     if member.enabled:
         welcome_if_active(user)
     audit('toggle_membership', 'membership', member.id)

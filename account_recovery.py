@@ -87,6 +87,18 @@ def start_recovery(institution_id, user_id, ticket, approvals, *, replacement_em
     if revoked_phone:
         db.session.add(AuditEvent(institution_id=institution_id, actor_id=approver[0],
             action='assisted_recovery_phone_revoked', resource_type='user', resource_id=user_id))
+    import account_activity
+    account_activity.record(target, 'account_session_revoked_success',
+                            f'assisted-recovery:{ticket}', actor_id=approver[0])
+    if replacement_email:
+        account_activity.record(target, 'account_email_change_requested_success',
+                                f'assisted-email:{ticket}', actor_id=approver[0])
+    if new_password is not None:
+        account_activity.record(target, 'account_password_change_success',
+                                f'assisted-password:{ticket}', actor_id=approver[0])
+    if target_factor:
+        account_activity.record(target, 'account_authenticator_removed_success',
+                                f'assisted-authenticator:{ticket}', actor_id=approver[0])
     if valid_address(previous_email):
         enqueue(target, 'change', f'recovery-start:{user_id}:{target.session_version}', recipient=previous_email,
                 detail='The practice approved account recovery. Contact support if this was unexpected.')
