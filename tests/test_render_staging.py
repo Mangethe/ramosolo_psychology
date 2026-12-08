@@ -67,7 +67,7 @@ def test_staging_rejects_mismatched_dsn_without_printing_it(staging_settings, mo
 
 def test_staging_notice_errors_and_schema_baseline_use_synthetic_database():
     app = create_app({'TESTING': True, 'RAMOSOLO_STAGING': True,
-                      'SQLALCHEMY_DATABASE_URI': 'sqlite://'})
+                      'SQLALCHEMY_DATABASE_URI': 'sqlite://', 'SQLALCHEMY_ENGINE_OPTIONS': {}})
     @app.get('/synthetic-database-failure')
     def database_failure():
         raise SQLAlchemyError('synthetic database failure')

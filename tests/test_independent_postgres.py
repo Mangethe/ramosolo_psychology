@@ -407,7 +407,8 @@ def test_reconciliation_migrated_fixture_supports_app_writes_and_boundaries(isol
     from scheduling_services import local_day
     from test_calendar import local, utc_on
     fixture = (ROOT/'tests'/'fixtures'/'ramosolo_live_fixture.sql').read_bytes().decode('utf-8')
-    reviewed = (ROOT/'migrations'/'010_ramosolo_live_reconciliation_draft.sql').read_bytes()
+    # Compare the reviewed SQL in canonical repository form across Windows CRLF checkouts.
+    reviewed = (ROOT/'migrations'/'010_ramosolo_live_reconciliation_draft.sql').read_bytes().replace(b'\r\n', b'\n')
     assert sha256(reviewed).hexdigest() == '50067e6fe6898c494d153943242e4f277d9a50bc49695d01b51d69860e054a34'
     draft = reviewed.decode('utf-8')
     with psycopg.connect(isolated_database, autocommit=True) as connection:
@@ -849,7 +850,8 @@ def isolated_database(local_pg):
 
 
 def migration(number):
-    return next((ROOT/'migrations').glob(f'{number:03}_*.sql')).read_bytes().decode('utf-8')
+    source = next((ROOT/'migrations').glob(f'{number:03}_*.sql')).read_bytes()
+    return source.replace(b'\r\n', b'\n').decode('utf-8')
 
 
 def test_release_rehearsal_restricted_logins_and_restore(isolated_database, tmp_path):

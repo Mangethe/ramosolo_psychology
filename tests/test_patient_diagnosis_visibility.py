@@ -172,6 +172,19 @@ def test_disabled_overview_has_safe_notice_without_diagnosis_fallback(env):
     assert patient.get(overview_path(env, env[2][1])).status_code == 404
     assert db.session.get(ClinicalRecord, record.id) is not None
 
+    anonymous = env[0].test_client().get(overview_path(env), follow_redirects=False)
+    assert anonymous.status_code == 302
+    assert b'SYNTHETIC DISABLED DIAGNOSIS' not in anonymous.data
+    for role in ('dr2', 'foreign'):
+        denied = as_user(env, role).get(overview_path(env))
+        assert denied.status_code == 404
+        assert b'SYNTHETIC DISABLED DIAGNOSIS' not in denied.data
+    for role in ('dr', 'nurse', 'dr_assist', 'admin'):
+        scoped = as_user(env, role).get(overview_path(env))
+        assert scoped.status_code == 200
+        assert b'patient overview is currently disabled' in scoped.data
+        assert b'SYNTHETIC DISABLED DIAGNOSIS' not in scoped.data
+
 
 def test_diagnosis_review_mutation_remains_csrf_protected(overview):
     record = write_record(overview)
