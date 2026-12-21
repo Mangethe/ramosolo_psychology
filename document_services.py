@@ -260,6 +260,10 @@ def create_upload(patient, category, title, document_date, upload, replacement):
         except StorageUnavailable:
             pass  # The persisted key remains available for reconciliation.
         raise
+    if 'pilot_hashes' in current_app.extensions:
+        # The reservation commit released the earlier patient lock.
+        from Med.MedWebsite.controllers.overview import lock_patient
+        lock_patient(patient)
     document.storage_status = 'stored'
     audit('document_quarantined', 'patient_document', document.id)
     try:

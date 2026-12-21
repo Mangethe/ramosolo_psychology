@@ -1,3 +1,4 @@
+"""PYTEST_DONT_REWRITE keeps ephemeral bearer values out of assertion reports."""
 from datetime import datetime, timedelta
 from hashlib import sha256
 
@@ -86,6 +87,7 @@ def test_sleep_and_reclaim(pilot):
     clock[0] += timedelta(hours=12)
     new = post('claim').json
     assert new['lease'] != old['lease']
+    assert post('fetch', new).status_code == 200
     assert post('result', result(worker, old)).status_code == 404
     assert post('result', result(worker, new, verdict='blocked')).status_code == 204
     assert doc.scan_status == 'blocked' and not doc.released
@@ -136,6 +138,7 @@ def test_signature_age(pilot):
     worker.signatures = lambda: worker.clock() - 86401
     assert not worker.once()
     job = post('claim').json
+    assert post('fetch', job).status_code == 200
     for stamp in [worker.signatures(), worker.clock() + 1]:
         assert post('result', result(worker, job, signatures=stamp)).status_code == 409
     assert doc.scan_status == 'pending'
@@ -200,6 +203,7 @@ def test_competing_claims(pilot, release):
 def test_superseded_replay(pilot, release):
     post, doc, _, worker, _ = pilot
     body = result(worker, post('claim').json)
+    assert post('fetch', body).status_code == 200
     assert post('result', body).status_code == 204
     assert post('fetch', body).status_code == 409
     assert send_document(as_user(release, 'dr'), path(release, 'documents'),
@@ -225,3 +229,38 @@ def test_cleanup_on_unwind(pilot, tmp_path):
     with pytest.raises(KeyboardInterrupt):
         worker.once()
     assert not list(tmp_path.iterdir())
+
+
+def test_credential_and_spool_separation(pilot, monkeypatch, caplog):
+    import pilot_worker
+    from cryptography.fernet import Fernet
+
+    _, _, _, worker, _ = pilot
+    secret = worker.headers['Authorization'].removeprefix('Bearer ').encode()
+    key = Fernet.generate_key()
+    monkeypatch.setattr(Fernet, 'generate_key', staticmethod(lambda: key))
+    transport, temporary = worker.post, pilot_worker.TemporaryFile
+    writes = []
+
+    def inspect_post(route, **kwargs):
+        assert '?' not in route and secret not in route.encode()
+        assert secret not in str(kwargs['json']).encode()
+        return transport(route, **kwargs)
+
+    def scratch(**kwargs):
+        handle = temporary(**kwargs)
+        write = handle.write
+
+        def capture(blob):
+            writes.append(blob)
+            return write(blob)
+
+        handle.write = capture
+        return handle
+
+    monkeypatch.setattr(pilot_worker, 'TemporaryFile', scratch)
+    worker.post = inspect_post
+    assert worker.once()
+    assert len(writes) == 1 and Fernet(key).decrypt(writes[0]).startswith(b'%PDF')
+    for material in (secret, key):
+        assert material not in writes[0] and material not in caplog.text.encode()

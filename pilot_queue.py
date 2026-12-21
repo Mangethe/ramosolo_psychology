@@ -7,13 +7,13 @@ import os
 import secrets
 
 from flask import Blueprint, abort, current_app, g, request
-from sqlalchemy import select, update
+from sqlalchemy import select, update, text
 from sqlalchemy.orm import DeclarativeBase, aliased
 
 from access import audit
 from document_services import verified_bytes, StorageUnavailable
 from extensions import csrf, db
-from models import Institution
+from models import Institution, Patient
 from models.models_documents import PatientDocument as Document
 from models.models_permissions import now
 
@@ -38,9 +38,6 @@ class Worker(Base):
 class Job(Base):
     __tablename__ = 'pilot_jobs'
     document = db.Column(db.Integer, primary_key=True)
-    institution = db.Column(db.Integer, nullable=False)
-    version = db.Column(db.Integer, nullable=False)
-    checksum = db.Column(db.String(64), nullable=False)
     worker = db.Column(db.Integer)
     generation = db.Column(db.Integer)
     lease = db.Column(db.String(64))
@@ -48,13 +45,16 @@ class Job(Base):
     ready = db.Column(db.DateTime, nullable=False)
     attempts = db.Column(db.Integer, nullable=False, default=0)
     state = db.Column(db.String(16), nullable=False, default='waiting')
-    verdict = db.Column(db.String(12))
-    signatures = db.Column(db.Integer)
+    fetched = db.Column(db.Boolean, nullable=False, default=False)
+    signatures = db.Column(db.BigInteger)
 
 
 def local_only():
     app = current_app
-    if not (app.testing and app.config['SQLALCHEMY_DATABASE_URI'] == 'sqlite://'
+    url = db.engine.url
+    isolated = (url.get_backend_name() == 'postgresql' and url.host == '127.0.0.1'
+                and url.database and url.database.startswith('qa_') and not url.query)
+    if not (app.testing and (app.config['SQLALCHEMY_DATABASE_URI'] == 'sqlite://' or isolated)
             and not app.config['PRODUCTION'] and not app.config['RAMOSOLO_STAGING']
             and not os.getenv('RENDER') and not os.getenv('RENDER_SERVICE_ID')
             and 'document_storage' in app.extensions):
@@ -63,7 +63,8 @@ def local_only():
 
 def install(synthetic_hashes):
     local_only()
-    Base.metadata.create_all(db.engine)
+    if db.engine.dialect.name == 'sqlite':
+        Base.metadata.create_all(db.engine)
     current_app.extensions['pilot_hashes'] = frozenset(synthetic_hashes)
     current_app.register_blueprint(api)
 
@@ -76,6 +77,8 @@ _gate = Lock()
 def serialized(fn):
     @wraps(fn)
     def guarded(*args, **kwargs):
+        if db.engine.dialect.name == 'postgresql':
+            return fn(*args, **kwargs)
         with _gate:
             return fn(*args, **kwargs)
     return guarded
@@ -127,15 +130,26 @@ def enqueue(document):
     institution = g.membership.institution_id
     if not db.session.scalar(select(Document.id).where(Document.id == document.id, *eligible(institution))):
         abort(409)
-    if not db.session.scalar(select(Job).filter_by(document=document.id, institution=institution)):
-        db.session.add(Job(document=document.id, institution=institution, version=document.version,
-                           checksum=document.checksum, ready=now()))
+    if not db.session.scalar(scoped_jobs(institution).where(Job.document == document.id)):
+        db.session.add(Job(document=document.id, ready=clock()))
         audit('document_scan_requested', 'patient_document', document.id)
     db.session.commit()
 
 
-def binding(job):
-    return {key: getattr(job, key) for key in ('institution', 'document', 'version', 'checksum', 'lease')}
+def clock():
+    if db.engine.dialect.name == 'postgresql':
+        return db.session.scalar(text("SELECT clock_timestamp() AT TIME ZONE 'UTC'"))
+    return now()
+
+
+def scoped_jobs(institution):
+    return select(Job).join(Document, Document.id == Job.document).where(
+        Document.institution_id == institution).execution_options(populate_existing=True)
+
+
+def binding(job, doc):
+    return dict(institution=doc.institution_id, document=doc.id, version=doc.version,
+                checksum=doc.checksum, lease=job.lease)
 
 
 def retry(job, at):
@@ -147,17 +161,16 @@ def retry(job, at):
 
 
 def claim(worker, at):
-    # The worker write in dispatch holds SQLite's single writer lock through commit.
-    scope = Job.institution == worker.institution
-    for job in db.session.scalars(select(Job).where(scope, Job.state == 'leased', Job.expires <= at)):
+    jobs = scoped_jobs(worker.institution)
+    expired = jobs.where(Job.state == 'leased', Job.expires <= at).order_by(Job.expires).limit(64)
+    for job in db.session.scalars(expired.with_for_update(of=Job, skip_locked=True)):
         retry(job, job.expires)
     db.session.flush()
-    if db.session.scalar(select(Job).where(scope, Job.state == 'leased', Job.worker == worker.id)):
+    if db.session.scalar(jobs.where(Job.state == 'leased', Job.worker == worker.id)):
         return '', 204
-    job = db.session.scalar(select(Job).join(Document, Document.id == Job.document).where(
-        scope, Job.state == 'waiting', Job.ready <= at, Job.version == Document.version,
-        Job.checksum == Document.checksum, *eligible(worker.institution))
-        .order_by(Job.ready, Job.document).limit(1))
+    pending = jobs.where(Job.state == 'waiting', Job.ready <= at, *eligible(worker.institution))
+    job = db.session.scalar(pending.order_by(Job.ready, Job.document).limit(1)
+                            .with_for_update(of=Job, skip_locked=True))
     if not job:
         return '', 204
     job.state = 'leased'
@@ -165,34 +178,55 @@ def claim(worker, at):
     job.attempts += 1
     job.lease = secrets.token_urlsafe(32)
     job.expires = at + LEASE
-    job.verdict = job.signatures = None
-    return binding(job)
+    job.fetched = False
+    job.signatures = None
+    doc = db.session.scalar(select(Document).where(Document.id == job.document, *eligible(worker.institution)))
+    if not doc:
+        abort(409)
+    return binding(job, doc)
 
 
 def process(worker, action, body):
-    at = now()
+    at = clock()
     if action == 'claim':
         return claim(worker, at)
     if action not in ('fetch', 'result') or type(body.get('document')) is not int:
         abort(400)
     if not 0 < body['document'] < 2**63:
         abort(400)
-    job = db.session.scalar(select(Job).filter_by(document=body['document'], institution=worker.institution,
-                                                 worker=worker.id, generation=worker.generation))
-    if not job or any(type(body.get(k)) is not type(v) or body[k] != v for k, v in binding(job).items()):
+    # Lock the same patient as upload/review, then re-read the current version
+    # in a fresh READ COMMITTED statement after any competing writer finishes.
+    if not isinstance(body.get('lease'), str):
+        abort(400)
+    patient = db.session.scalar(select(Patient.id).join(Document, Document.patient_id == Patient.id)
+        .join(Job, Job.document == Document.id).where(Patient.institution_id == worker.institution,
+            Document.institution_id == worker.institution, Job.document == body['document'],
+            Job.worker == worker.id, Job.generation == worker.generation,
+            Job.lease == body.get('lease')).with_for_update(of=Patient))
+    if patient is None:
         abort(404)
+    job = db.session.scalar(scoped_jobs(worker.institution).where(
+        Job.document == body['document'], Job.worker == worker.id, Job.generation == worker.generation)
+        .with_for_update(of=Job))
+    if not job:
+        abort(404)
+    at = clock()
     if job.expires is None or job.expires <= at:
         abort(409)
     verdict, signatures = body.get('verdict'), body.get('signatures')
-    if action == 'result' and (verdict not in ('clean', 'blocked', 'error') or type(signatures) is not int):
+    if action == 'result' and (verdict not in ('clean', 'blocked', 'error') or type(signatures) is not int
+                               or not 0 <= signatures < 2**63):
         abort(400)
     doc = db.session.scalar(select(Document).where(*current_version(worker.institution),
-        Document.id == job.document, Document.version == job.version, Document.checksum == job.checksum)
+        Document.id == job.document, Document.patient_id == patient).with_for_update(of=Document)
         .execution_options(populate_existing=True))
     if not doc:
         abort(409)
+    if any(type(body.get(k)) is not type(v) or body[k] != v for k, v in binding(job, doc).items()):
+        abort(404)
     if job.state != 'leased':
-        if action == 'result' and job.verdict == verdict and job.signatures == signatures:
+        previous = doc.scan_status if job.state == 'done' else 'error'
+        if action == 'result' and previous == verdict and job.signatures == signatures:
             return '', 204  # lost acknowledgement, no state transition
         abort(409)
     if doc.scan_status != 'pending' or doc.review_status != 'pending':
@@ -201,11 +235,16 @@ def process(worker, action, body):
         data = verified_bytes(doc)
     except (StorageUnavailable, KeyError):
         abort(409)
-    at = now()
+    at = clock()
     if job.expires <= at:
         abort(409)
     if action == 'fetch':
+        if job.fetched:
+            abort(409)
+        job.fetched = True
         return current_app.response_class(data, mimetype='application/octet-stream')
+    if not job.fetched:
+        abort(409)
     if verdict == 'error':
         retry(job, at)
     else:
@@ -214,7 +253,7 @@ def process(worker, action, body):
             abort(409)
         job.state = 'done'
         doc.scan_status, doc.scan_engine, doc.scanned_at = verdict, 'synthetic-pilot', at
-    job.verdict, job.signatures = verdict, signatures
+    job.signatures = signatures
     return '', 204
 
 
@@ -234,11 +273,10 @@ def dispatch(action):
     digest = sha256(auth.token.encode()).hexdigest()
     try:
         # Authenticate and serialize with rotation/revocation before reading jobs.
-        locked = db.session.execute(update(Worker).filter_by(digest=digest)
-                                    .values(generation=Worker.generation).returning(Worker.id)).scalar()
-        if locked is None:
+        worker = db.session.scalar(select(Worker).filter_by(digest=digest).with_for_update()
+                                   .execution_options(populate_existing=True))
+        if worker is None:
             abort(401)
-        worker = db.session.get(Worker, locked, populate_existing=True)
         response = current_app.make_response(process(worker, action, body))
         response.cache_control.no_store = True
         db.session.commit()

@@ -2,6 +2,8 @@
 
 Base commit 26c308d71fd469d15948892c23d33e45ef6a3ef7. Use manufactured PDF fixtures only. No clinical, legal or production readiness is implied.
 
+See the [PostgreSQL 17.12 queue rehearsal](postgres-scan-rehearsal.md) for the durable path. The SQLite results below describe the earlier local pilot.
+
 ## Run the local checks
 
 Use a fresh local checkout outside all synchronised or redirected folders. The existing Python environment needs the pinned project dependencies and pytest. On this workstation the pinned PDFium dependency already exists separately. From the isolated checkout in PowerShell run
@@ -63,7 +65,7 @@ See [Device encryption in Windows](https://support.microsoft.com/en-us/windows/s
 - Decide whether to use a supported stable Windows build, restricted local account and encrypted scratch volume. Review crash reporting and logout, sleep and restart cleanup.
 - Select and validate a private scanner build, local streaming interface, update source, engine limits, strict wall timeout shorter than the lease, signature authenticity and fail-closed handling of incomplete scans. Verify stale definitions and service outages independently.
 - Before any network trial design short-lived worker credentials, protected credential storage, TLS verification, redirect refusal, bounded connection/read timeouts, 429 and Retry-After handling, and controlled resume scheduling. Test cold starts without periodic keepalive traffic.
-- Separately review durable PostgreSQL queue schema, row locking, concurrent review and replacement races, audit and retention, recovery of exhausted jobs, storage permissions and multi-process load. The SQLite test lock is local only. No hosted migration or deployment is included.
+- Review the rehearsed PostgreSQL draft, concurrent review and replacement races, audit and retention, recovery of exhausted jobs, storage permissions and multi-process load. The SQLite test lock is local only. No hosted migration or deployment is included.
 
 ## Local verification on 21 December 2026
 
