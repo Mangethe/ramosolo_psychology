@@ -218,16 +218,28 @@ def test_no_browser_auth_or_anonymous_access(pilot, release):
     assert release[0].test_client().get(route).status_code == 405
 
 
-def test_cleanup_on_unwind(pilot, tmp_path):
+def test_cleanup_on_unwind(pilot, tmp_path, monkeypatch):
+    import pilot_worker
     _, _, _, worker, _ = pilot
+    handles = []
+    temporary = pilot_worker.TemporaryFile
+
+    def tracked(**kwargs):
+        handle = temporary(**kwargs)
+        handles.append(handle)
+        return handle
+
+    # Linux can unlink an open TemporaryFile immediately.
+    monkeypatch.setattr(pilot_worker, 'TemporaryFile', tracked)
 
     def interrupt(data):
-        assert len(list(tmp_path.iterdir())) == 1
+        assert len(handles) == 1 and not handles[0].closed
         raise KeyboardInterrupt()
 
     worker.scan = interrupt
     with pytest.raises(KeyboardInterrupt):
         worker.once()
+    assert handles[0].closed
     assert not list(tmp_path.iterdir())
 
 
