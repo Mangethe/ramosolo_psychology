@@ -85,7 +85,7 @@ def rehearse(owner):
 
 
 @contextmanager
-def portal(url, objects, data):
+def portal(url, objects, data, *, clamav=False):
     assert url.host == '127.0.0.1' and url.database.startswith('qa_')
     app = create_app(dict(TESTING=True, SECRET_KEY='synthetic-queue-only',
         SQLALCHEMY_DATABASE_URI=url.set(drivername='postgresql+psycopg').render_as_string(),
@@ -96,7 +96,7 @@ def portal(url, objects, data):
     store.objects = objects
     app.extensions['document_storage'] = store
     with app.app_context():
-        queue.install([sha256(data).hexdigest()])
+        queue.install([sha256(data).hexdigest()], clamav=clamav)
         try:
             yield app
         finally:

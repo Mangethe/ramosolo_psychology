@@ -1,0 +1,10 @@
+{
+  "version": "ramosolo-local-clamav-1.0.1",
+  "runtime": "clamav_runtime.py",
+  "python": "CPython 3.14 x64, isolated mode (-I)",
+  "third_party_dependencies": [],
+  "files": {
+    "clamav_runtime.py": "5f522a7f01280d3173699a9fd6ead51419e622482715a56c578b2245ef08c182",
+    "clamav_adapter.py": "cbe4129dbcc31e2f5754ee2100b2a72b51eb976df39defe18f6e5a2773112c05"
+  }
+}

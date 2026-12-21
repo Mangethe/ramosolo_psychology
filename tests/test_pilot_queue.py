@@ -276,3 +276,10 @@ def test_credential_and_spool_separation(pilot, monkeypatch, caplog):
     assert len(writes) == 1 and Fernet(key).decrypt(writes[0]).startswith(b'%PDF')
     for material in (secret, key):
         assert material not in writes[0] and material not in caplog.text.encode()
+
+
+def test_synthetic_and_real_engine_labels_are_separate(pilot):
+    post, doc, _, worker, _ = pilot
+    job = post('claim').json
+    assert post('result', dict(job, engine='ClamAV 1.4.7 daily/28218 main/63 bytecode/339',
+                               signatures=worker.clock(), verdict='clean')).status_code == 400

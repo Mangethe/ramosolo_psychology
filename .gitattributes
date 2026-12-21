@@ -45,3 +45,8 @@ client_secret*.json export-ignore
 *.7z export-ignore
 *.tar export-ignore
 *.gz export-ignore
+
+# Preserve hashed CRLF and final blank lines of the verified Windows runtime in repository checkouts.
+/clamav_adapter.py -text whitespace=cr-at-eol,-blank-at-eof
+/verification/clamav_runtime.py -text whitespace=cr-at-eol,-blank-at-eof
+/runtime-package/1.0.1/*.py -text whitespace=cr-at-eol,-blank-at-eof

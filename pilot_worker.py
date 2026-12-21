@@ -16,8 +16,16 @@ class PilotWorker:
         self.signatures = signatures
         self.scan = scan
         self.clock = clock
+        self.adapter = None
         self.delay = 60
         self.stopped = False
+
+    @classmethod
+    def with_clamav(cls, post, token, spool, adapter, *, exercise='scan'):
+        worker = cls(post, token, spool, adapter.signatures,
+                     lambda data: adapter.scan(data, exercise=exercise))
+        worker.adapter = adapter
+        return worker
 
     def call(self, action, body):
         response = self.post('/_pilot/scan/' + action, json=body, headers=self.headers)
@@ -52,6 +60,8 @@ class PilotWorker:
         if not 0 <= self.clock() - stamp <= 86400:
             verdict = 'error'
         result = dict(job, signatures=stamp, verdict=verdict)
+        if self.adapter is not None:
+            result['engine'] = self.adapter.engine
         for attempt in range(2):
             try:
                 return self.call('result', result).status_code == 204 and verdict != 'error'

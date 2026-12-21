@@ -11,6 +11,7 @@ from sqlalchemy import select, update, text
 from sqlalchemy.orm import DeclarativeBase, aliased
 
 from access import audit
+from clamav_adapter import ENGINE
 from document_services import verified_bytes, StorageUnavailable
 from extensions import csrf, db
 from models import Institution, Patient
@@ -61,11 +62,12 @@ def local_only():
         abort(404)
 
 
-def install(synthetic_hashes):
+def install(synthetic_hashes, *, clamav=False):
     local_only()
     if db.engine.dialect.name == 'sqlite':
         Base.metadata.create_all(db.engine)
     current_app.extensions['pilot_hashes'] = frozenset(synthetic_hashes)
+    current_app.extensions['pilot_clamav'] = clamav
     current_app.register_blueprint(api)
 
 
@@ -224,7 +226,16 @@ def process(worker, action, body):
         abort(409)
     if any(type(body.get(k)) is not type(v) or body[k] != v for k, v in binding(job, doc).items()):
         abort(404)
+    engine = body.get('engine', 'synthetic-pilot')
+    if action == 'result':
+        if current_app.extensions['pilot_clamav']:
+            if not isinstance(engine, str) or not ENGINE.fullmatch(engine):
+                abort(400)
+        elif engine != 'synthetic-pilot':
+            abort(400)
     if job.state != 'leased':
+        if job.state == 'done' and (engine != doc.scan_engine or signatures != job.signatures):
+            abort(409)
         previous = doc.scan_status if job.state == 'done' else 'error'
         if action == 'result' and previous == verdict and job.signatures == signatures:
             return '', 204  # lost acknowledgement, no state transition
@@ -252,7 +263,7 @@ def process(worker, action, body):
         if not 0 <= age <= MAX_AGE.total_seconds():
             abort(409)
         job.state = 'done'
-        doc.scan_status, doc.scan_engine, doc.scanned_at = verdict, 'synthetic-pilot', at
+        doc.scan_status, doc.scan_engine, doc.scanned_at = verdict, engine, at
     job.signatures = signatures
     return '', 204
 
