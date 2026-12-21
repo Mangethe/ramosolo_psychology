@@ -11,6 +11,7 @@ PUBLIC_ASSETS = {
     'css/style.css': 'text/css',
     'js/session-warning.js': 'text/javascript',
     'js/patient-search.js': 'text/javascript',
+    'js/document-preview.js': 'text/javascript',
     'js/general-questions.js': 'text/javascript',
 }
 
@@ -106,6 +107,12 @@ def configure_security(app):
             "img-src 'self' data:; font-src 'self'; media-src 'self'; connect-src 'self'; "
             "object-src 'none'; frame-src 'none'; worker-src 'none'; "
             "form-action 'self'; frame-ancestors 'none'; base-uri 'self'")
+        policy = 'Content-Security-Policy'
+        if request.endpoint == 'documents.index':
+            response.headers[policy] = response.headers[policy].replace("frame-src 'none'", "frame-src 'self'")
+        if request.endpoint == 'documents.preview' and request.args.get('embedded') == '1' and response.status_code == 200:
+            response.headers['X-Frame-Options'] = 'SAMEORIGIN'
+            response.headers[policy] = response.headers[policy].replace("frame-ancestors 'none'", "frame-ancestors 'self'")
         response.headers['Permissions-Policy']='camera=(), microphone=(), geolocation=(), payment=(), usb=()'
         if app.config['RAMOSOLO_STAGING']:
             response.headers['X-Robots-Tag'] = 'noindex, nofollow'

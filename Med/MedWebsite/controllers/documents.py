@@ -1,10 +1,11 @@
+import json
 from datetime import date, timedelta
 from io import BytesIO
 from flask import Blueprint, abort, current_app, g, redirect, render_template, request, send_file, url_for
 from sqlalchemy import select
 from access import accessible_patient, audit, audit_views, require_roles
 from document_services import (EXTENSIONS, MAX_FILE, StorageUnavailable, allowed_categories, create_upload,
-    documents_query, load_document, scan_document, storage, uploads_enabled, verified_bytes)
+    can_download, can_preview, can_replace, download_allowed, documents_query, load_document, pdf_operation, scan_document, storage, uploads_enabled, verified_bytes)
 from extensions import db
 from models.models_documents import CATEGORIES, PatientDocument
 from models.models_permissions import now
@@ -40,7 +41,7 @@ def index(patient_id):
     patient = accessible_patient(patient_id)
     category = request.args.get('category', '')
     allowed = allowed_categories(patient)
-    query = documents_query(patient)
+    query = documents_query(patient, submissions=True)
     if category:
         if category not in allowed:
             abort(404)
@@ -52,12 +53,14 @@ def index(patient_id):
     writable = allowed_categories(patient, write=True)
     return render_template('medical/documents.html', patient=patient, documents=rows[:25],
         categories=CATEGORIES, filters=allowed, writable=writable if uploads_enabled() else (),
-        manageable=writable, scanner=callable(current_app.extensions.get('document_scanner')),
+        manageable=() if g.membership.role == 'patient' else writable,
+        can_preview=can_preview, can_download=can_download, downloads=download_allowed(patient),
+        can_replace=can_replace, scanner=callable(current_app.extensions.get('document_scanner')),
         category=category, page=page, more=len(rows) > 25)
 
 
 @bp.post('')
-@require_roles('dr', 'admin', 'dr_assist')
+@require_roles('dr', 'admin', 'dr_assist', 'patient')
 def upload(patient_id):
     enabled()
     patient = accessible_patient(patient_id)
@@ -70,7 +73,7 @@ def upload(patient_id):
     if request.form.get('replacement_id'):
         if replacement_id is None:
             abort(400)
-        replacement = load_document(patient, replacement_id)
+        replacement = load_document(patient, replacement_id, replacing=True)
     try:
         document_date = date.fromisoformat(request.form.get('document_date', ''))
         file = request.files.get('file')
@@ -89,24 +92,45 @@ def upload(patient_id):
 def preview(patient_id, document_id):
     enabled()
     patient = accessible_patient(patient_id)
-    document = load_document(patient, document_id, content=True)
+    document = load_document(patient, document_id, content='preview')
+    page = request.args.get('page', 1, type=int)
+    if not 1 <= page <= 100:
+        abort(404)
+    pages, page_text = 1, ''
+    if document.mime == 'application/pdf':
+        info = pdf_operation(verified_bytes(document), 'info', page)
+        try:
+            pages, page_text = json.loads(info)
+            if type(pages) is not int or not page <= pages <= 100 or not isinstance(page_text, str):
+                raise ValueError()
+        except (TypeError, ValueError):
+            raise StorageUnavailable() from None
+        document = load_document(patient, document_id, content='preview')
     audit_views('patient_document', [document])
-    return render_template('medical/document_preview.html', patient=patient, document=document, categories=CATEGORIES)
+    return render_template('medical/document_preview.html', patient=patient, document=document,
+        categories=CATEGORIES, download=can_download(document, download_allowed(patient)),
+        page=page, pages=pages, page_text=page_text,
+        embedded=request.args.get('embedded') == '1' and request.headers.get('Sec-Fetch-Dest') == 'iframe')
 
 
 def serve_document(patient_id, document_id, inline=False, pdf=False):
     enabled()
     patient = accessible_patient(patient_id)
-    document = load_document(patient, document_id, content=True)
+    document = load_document(patient, document_id, content='preview' if inline else 'download')
     if inline and (document.mime == 'application/pdf') != pdf:
         abort(404)
+    if inline and not pdf and not can_download(document, download_allowed(patient)):
+        abort(404)
     data = verified_bytes(document)
-    load_document(patient, document_id, content=True)
+    if pdf:
+        data = pdf_operation(data, 'image', request.args.get('page', 1, type=int))
+    load_document(patient, document_id, content='preview' if inline else 'download')
     action = ('preview_pdf' if pdf else 'preview_image') if inline else 'download'
     audit(action, 'patient_document', document.id)
     db.session.commit()
-    return send_file(BytesIO(data), mimetype=document.mime, as_attachment=not inline, conditional=False,
-                     download_name='document.' + EXTENSIONS[document.mime])
+    mime = 'image/png' if pdf else document.mime
+    return send_file(BytesIO(data), mimetype=mime, as_attachment=not inline, conditional=False,
+                     download_name='document.' + EXTENSIONS[mime])
 
 
 @bp.get('/<int:document_id>/download')

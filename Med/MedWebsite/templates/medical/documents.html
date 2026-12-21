@@ -17,11 +17,16 @@
     <th scope="row">{{ row.title }}</th><td>{{ categories[row.category] }}</td>
     <td>{{ row.document_date.strftime('%d %b %Y') }}</td><td>{{ row.version }}</td>
     <td>
-      {% if membership.role != 'patient' %}
+      {% if row.category == 'prescription' and row.uploader_id == patient.user_id %}
+      <strong>Patient supplied{% if row.review_status == 'pending' %} · Pending clinician review{% endif %}</strong>
+      {% endif %}
+      {% if membership.role != 'patient' or can_replace(row) %}
       {{ row.storage_status|capitalize }} · {{ row.scan_status|capitalize }} scan · {{ row.review_status|capitalize }} review{% if row.released %} · Released{% endif %}
       {% endif %}
-      {% if row.storage_status == 'stored' and row.scan_status == 'clean' and row.review_status == 'approved' %}
-      <a href="{{ url_for('documents.preview', patient_id=patient.id, document_id=row.id) }}">Preview</a>
+      {% if can_preview(row, manageable) %}
+      <a {% if row.mime == 'application/pdf' %}data-pdf="{{ url_for('documents.preview', patient_id=patient.id, document_id=row.id, embedded=1) }}" data-title="{{ row.title }} · v{{ row.version }}"{% endif %} href="{{ url_for('documents.preview', patient_id=patient.id, document_id=row.id) }}">Preview</a>
+      {% endif %}
+      {% if can_download(row, downloads) %}
       <a href="{{ url_for('documents.download', patient_id=patient.id, document_id=row.id) }}">Download</a>
       {% endif %}
       {% if row.category in manageable %}
@@ -52,17 +57,23 @@
   {% if more %}<a href="{{ url_for('documents.index', patient_id=patient.id, category=category, page=page+1) }}">Next page</a>{% endif %}
 </nav>
 {% if writable %}
-<section class="panel"><h2>Upload a document</h2><p>PDF, JPEG or PNG, up to 2 MB. Files enter quarantine for scanning and review.</p>
+<section class="panel"><h2>Upload a document</h2><p>Static PDF only, up to 2 MiB. Files enter quarantine for scanning and review.</p>
 <form class="form-grid" method="post" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <label>Title<input name="title" maxlength="160" required></label>
   <label>Document date<input type="date" name="document_date" required></label>
   <label>Category<select name="category">{% for key, label in categories.items() if key in writable %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
   <label>Replace a version<select name="replacement_id"><option value="">New document</option>
-    {% for row in documents if row.category in writable %}<option value="{{ row.id }}">{{ row.title }} · {{ categories[row.category] }} · v{{ row.version }}</option>{% endfor %}
+    {% for row in documents if row.category in writable and can_replace(row) %}<option value="{{ row.id }}">{{ row.title }} · {{ categories[row.category] }} · v{{ row.version }}</option>{% endfor %}
   </select></label>
-  <label>File<input type="file" name="file" accept=".pdf,.jpeg,.jpg,.png" required></label>
+  <label>File<input type="file" name="file" accept=".pdf,application/pdf" required></label>
   <button class="button">Send for review</button>
 </form></section>
 {% endif %}
+<dialog class="pdf-modal" aria-labelledby="pdf-title">
+  <header><h2 id="pdf-title">PDF preview</h2><button type="button" autofocus>Close preview</button></header>
+  <a>View on this page</a>
+  <iframe title="PDF preview"></iframe>
+</dialog>
 {% endblock %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='js/document-preview.js') }}"></script>{% endblock %}
