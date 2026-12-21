@@ -1,4 +1,4 @@
-"""Local synthetic queue only. Never registered by the hosted app factory."""
+"""Synthetic queue. Only the local harness registers the test blueprint."""
 from datetime import datetime, timedelta
 from hashlib import sha256
 from functools import wraps
@@ -112,11 +112,20 @@ def change_credential(institution, worker_id, *, revoke=False):
     return token
 
 
+def approved_documents():
+    stage = current_app.extensions.get('staging_scan')
+    if stage:
+        return (Document.institution_id == stage.institution, Document.mime == 'application/pdf',
+                Document.storage_key.startswith(stage.prefix),
+                Document.checksum.in_(stage.hashes))
+    return (Document.checksum.in_(current_app.extensions['pilot_hashes']),)
+
+
 def current_version(institution):
     newer = aliased(Document)
     return (Document.institution_id == institution, Document.storage_status == 'stored',
             Document.review_status.in_(('pending', 'approved')),
-            Document.checksum.in_(current_app.extensions['pilot_hashes']),
+            *approved_documents(),
             ~select(newer.id).where(newer.institution_id == institution,
                 newer.patient_id == Document.patient_id, newer.series == Document.series,
                 newer.storage_status == 'stored', newer.version > Document.version).exists())
@@ -163,7 +172,7 @@ def retry(job, at):
 
 
 def claim(worker, at):
-    jobs = scoped_jobs(worker.institution)
+    jobs = scoped_jobs(worker.institution).where(*approved_documents())
     expired = jobs.where(Job.state == 'leased', Job.expires <= at).order_by(Job.expires).limit(64)
     for job in db.session.scalars(expired.with_for_update(of=Job, skip_locked=True)):
         retry(job, job.expires)
@@ -229,7 +238,7 @@ def process(worker, action, body):
         abort(404)
     engine = body.get('engine', 'synthetic-pilot')
     if action == 'result':
-        if current_app.extensions['pilot_clamav']:
+        if current_app.extensions.get('staging_scan') or current_app.extensions['pilot_clamav']:
             if not isinstance(engine, str) or not ENGINE.fullmatch(engine):
                 abort(400)
         elif engine != 'synthetic-pilot':
@@ -255,7 +264,8 @@ def process(worker, action, body):
         job.expires = renewed
         return '', 204
     try:
-        data = verified_bytes(doc)
+        stage = current_app.extensions.get('staging_scan')
+        data = stage.read(doc) if stage else verified_bytes(doc)
     except (StorageUnavailable, KeyError):
         abort(409)
     at = clock()

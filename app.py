@@ -83,6 +83,9 @@ def create_app(test_config=None):
     app.register_blueprint(med_bp)
     app.register_blueprint(documents_bp)
     app.register_blueprint(admin_bp)
+    if os.getenv('STAGING_SCAN_ENABLED') == '1':
+        from staging_scan import configure
+        configure(app)
     register_sso(app)
     app.before_request(membership_for_request)
     register_commands(app)
