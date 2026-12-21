@@ -28,6 +28,7 @@
   function finish(changed = false) {
     if (ended) return;
     ended = true;
+    document.dispatchEvent(new Event('portal-session-ended'));
     if (dialog.open) dialog.close();
     document.body.replaceChildren(dialog);
     document.title = "Sign in again · Ramosolo";
