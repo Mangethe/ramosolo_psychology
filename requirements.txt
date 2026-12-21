@@ -13,3 +13,4 @@ requests>=2.32.4,<3
 phonenumbers==9.0.44
 Pillow==13.0.0
 pypdf==6.20.1
+pypdfium2==5.15.2

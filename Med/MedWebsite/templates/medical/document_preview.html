@@ -1,11 +1,20 @@
-{% extends 'portal.html' %}
+{% extends 'standalone_pdf.html' if embedded else 'portal.html' %}
 {% block title %}Document preview{% endblock %}
 {% block content %}
+{% if not embedded %}
 <p><a href="{{ url_for('documents.index', patient_id=patient.id) }}">Documents</a></p>
 <h1>{{ document.title }}</h1>
 <p>{{ categories[document.category] }} · Version {{ document.version }} · {{ document.document_date.strftime('%d %b %Y') }}</p>
-{% if document.mime != 'application/pdf' %}
+{% endif %}
+{% if document.mime == 'application/pdf' %}
+<nav aria-label="Preview pages">
+  {% if page > 1 %}<a href="{{ url_for('documents.preview', patient_id=patient.id, document_id=document.id, page=page-1, embedded=embedded|int) }}">Previous</a>{% endif %}
+  Page {{ page }} of {{ pages }}
+  {% if page < pages %}<a href="{{ url_for('documents.preview', patient_id=patient.id, document_id=document.id, page=page+1, embedded=embedded|int) }}">Next</a>{% endif %}
+</nav>
+<img class="document-image" src="{{ url_for('documents.pdf', patient_id=patient.id, document_id=document.id, page=page) }}" alt="Rendered PDF page {{ page }} of {{ pages }}">
+{% elif download %}
 <img class="document-image" src="{{ url_for('documents.image', patient_id=patient.id, document_id=document.id) }}" alt="{{ document.title }}">
-{% else %}<p><a href="{{ url_for('documents.pdf', patient_id=patient.id, document_id=document.id) }}">Open PDF preview</a></p>{% endif %}
-<p><a class="button" href="{{ url_for('documents.download', patient_id=patient.id, document_id=document.id) }}">Download document</a></p>
+{% endif %}
+{% if download and not embedded %}<p><a class="button" href="{{ url_for('documents.download', patient_id=patient.id, document_id=document.id) }}">Download document</a></p>{% endif %}
 {% endblock %}

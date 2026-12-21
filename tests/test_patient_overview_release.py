@@ -3,7 +3,6 @@ from io import BytesIO
 import re
 import pytest
 from PIL import Image, ImageDraw
-from PIL.PngImagePlugin import PngInfo
 from sqlalchemy import select
 from document_services import MAX_FILE, PrivateStorage, StorageUnavailable
 from extensions import db
@@ -16,7 +15,7 @@ from test_medical import env, as_user
 from test_permissions import grant, write_record
 
 
-def synthetic_file(label='NOT A VALID PRESCRIPTION', format='PNG', **options):
+def synthetic_file(label='NOT A VALID PRESCRIPTION', format='PDF', **options):
     output = BytesIO()
     image = Image.new('RGB', (520, 150), 'white')
     draw = ImageDraw.Draw(image)
@@ -54,7 +53,7 @@ def release(env):
     app.config['DOCUMENT_UPLOADS_ENABLED'] = True
     app.extensions['document_storage'] = MemoryStorage()
     # This test double exercises scan outcomes for marked synthetic content.
-    app.extensions['document_scanner'] = lambda data: (data.startswith(b'\x89PNG') or data.startswith(b'%PDF-'), 'synthetic test scanner')
+    app.extensions['document_scanner'] = lambda data: (data.startswith(b'%PDF-'), 'synthetic test scanner', True)
     return env
 
 
@@ -63,7 +62,7 @@ def path(release, endpoint='overview', patient=None):
 
 
 def send_document(client, root, category='prescription', title='NOT A VALID PRESCRIPTION', data=None,
-                  name='synthetic.png', replacement=None):
+                  name='synthetic.pdf', replacement=None):
     if data is None:
         data = synthetic_file(title)
     return client.post(root, data={'category': category, 'title': title, 'document_date': '2026-12-06',
@@ -189,18 +188,22 @@ def test_quarantine_permissions_preview_versions_and_revocation(release):
     decide(dr, root, first, 'release')
     assert patient.get(f'{root}/{first.id}/preview').status_code == 200
     download = patient.get(f'{root}/{first.id}/download')
-    assert download.status_code == 200 and download.cache_control.no_store and download.data.startswith(b'\x89PNG')
+    assert download.status_code == 200 and download.cache_control.no_store and download.data.startswith(b'%PDF-')
     assert 'attachment;' in download.headers['Content-Disposition']
-    assert patient.get(f'{root}/{first.id}/image').status_code == 200
+    assert patient.get(f'{root}/{first.id}/pdf').status_code == 200
     for role in ('otherpatient', 'foreign', 'dr_assist', 'nurse', 'admin', 'dr2'):
         assert as_user(release, role).get(f'{root}/{first.id}/download').status_code == 404
     assert b'NOT A VALID PRESCRIPTION' not in as_user(release, 'dr_assist').get(root).data
     assert grant(release, 'admin', 'clinical_documents').status_code == 302
     admin = as_user(release, 'admin')
+    assert admin.get(f'{root}/{first.id}/pdf').status_code == 200
+    assert admin.get(f'{root}/{first.id}/download').status_code == 404
+    assert grant(release, 'admin', 'export').status_code == 302
     assert admin.get(f'{root}/{first.id}/download').status_code == 200
     assert grant(release, 'admin', 'clinical_documents', 'revoke').status_code == 302
     assert admin.get(f'{root}/{first.id}/download').status_code == 404
-    assert send_document(patient, root).status_code == 403
+    assert send_document(patient, root, replacement=first.id).status_code == 404
+    assert send_document(patient, root, 'medical_report').status_code == 400
     assert send_document(dr, root, replacement=first.id).status_code == 303
     second = recent_document()
     assert second.series == first.series and second.version == 2 and second.storage_key != first.storage_key
@@ -218,7 +221,7 @@ def test_quarantine_permissions_preview_versions_and_revocation(release):
 @pytest.mark.parametrize(('name', 'data'), [
     ('payload.html', b'<html>synthetic</html>'), ('payload.svg', b'<svg/>'), ('payload.exe', b'MZ'),
     ('payload.zip', b'PK'), ('payload.png', b'<html>synthetic</html>'), ('payload.pdf', b'%PDF-fake%%EOF'),
-    ('payload.jpeg', b'\xff\xd8\xffsynthetic'), ('payload.png', b'a' * (MAX_FILE+1)),
+    ('payload.jpeg', b'\xff\xd8\xffsynthetic'), ('payload.pdf', b'a' * (MAX_FILE+1)),
 ], ids=('html', 'svg', 'exe', 'archive', 'spoofed-png', 'invalid-pdf', 'invalid-jpeg', 'over-limit'))
 def test_file_validation(release, name, data):
     assert send_document(as_user(release, 'dr'), path(release, 'documents'), name=name, data=data).status_code == 400
@@ -234,9 +237,9 @@ def test_upload_scope_failures_and_reconciliation(release):
     assert send_document(dr, root, 'identity_copy', 'NOT VALID FOR IDENTIFICATION').status_code == 303
     first = recent_document()
     decide(dr, root, first, 'scan', 'approve')
-    assert assistant.get(f'{root}/{first.id}/image').status_code == 404
+    assert assistant.get(f'{root}/{first.id}/pdf').status_code == 404
     assert grant(release, 'dr_assist', 'identification').status_code == 302
-    assert assistant.get(f'{root}/{first.id}/image').status_code == 200
+    assert assistant.get(f'{root}/{first.id}/pdf').status_code == 200
     store.fail_after_put = store.fail_remove = True
     assert send_document(dr, root, replacement=first.id, category='identity_copy').status_code == 503
     failed = recent_document()
@@ -258,13 +261,11 @@ def test_multipart_limit_and_csrf_are_route_specific(release):
     dr = as_user(release, 'dr')
     root = path(release, 'documents')
     csrf = re.search(rb'name="csrf_token" value="([^"]+)"', dr.get(root).data)[1].decode()
-    metadata = PngInfo()
-    metadata.add_text('Synthetic padding', 'S' * 150000)
-    body = synthetic_file(pnginfo=metadata)
+    body = synthetic_file(title='S' * 150000)
     assert len(body) > app.config['MAX_CONTENT_LENGTH']
     form = {'category': 'prescription', 'title': 'NOT A VALID PRESCRIPTION', 'document_date': '2026-12-06'}
-    assert dr.post(root, data={**form, 'file': (BytesIO(body), 'fixture.png')}).status_code == 400
-    assert dr.post(root, data={**form, 'file': (BytesIO(body), 'fixture.png'),
+    assert dr.post(root, data={**form, 'file': (BytesIO(body), 'fixture.pdf')}).status_code == 400
+    assert dr.post(root, data={**form, 'file': (BytesIO(body), 'fixture.pdf'),
         'csrf_token': csrf}).status_code == 303
     assert dr.post(path(release) + '/profile', data={'csrf_token': csrf, 'first_names': 'S' * 150000}).status_code == 413
 
@@ -299,3 +300,147 @@ def test_medication_history_prescription_version_and_resource_approval(release):
     foreign_library = as_user(release, 'foreign').get('/med/resources').data
     assert b'Awaiting clinician review' in foreign_library and b'Clinician approved' not in foreign_library
     assert patient.post('/med/resources/akeso-outpatient', data={'action': 'approve'}).status_code == 403
+
+
+@pytest.mark.parametrize('category', ['prescription', 'identity_copy', 'medical_aid_card'])
+def test_patient_pdf_submission(release, category):
+    app = release[0]
+    root = path(release, 'documents')
+    patient, dr = as_user(release, 'patient'), as_user(release, 'dr')
+    other = as_user(release, 'otherpatient')
+    original = synthetic_file()
+    assert send_document(other, root, category).status_code == 404
+    assert send_document(patient, root, category, data=original).status_code == 303
+    first = recent_document()
+    url = f'{root}/{first.id}'
+    other_root = path(release, 'documents', release[2][1])
+    assert send_document(other, other_root, category, replacement=first.id).status_code == 404
+    assert b'Replace a version' in patient.get(root).data
+    assert patient.post(url+'/review', data={'action': 'approve'}).status_code == 403
+    assert dr.get(url+'/pdf').status_code == 404
+    decide(dr, root, first, 'scan')
+    listing = dr.get(root)
+    assert b'data-pdf=' in listing.data and listing.cache_control.no_store
+    assert "frame-src 'self'" in listing.headers['Content-Security-Policy']
+    if category == 'prescription':
+        assert b'Pending clinician review' in listing.data
+    preview = dr.get(url+'/pdf')
+    assert preview.data.startswith(b'\x89PNG') and original not in preview.data
+    assert preview.cache_control.no_store
+    assert dr.get(url+'/image').status_code == 404
+    assert dr.get(url+'/download').status_code == 404
+    assert patient.get(url+'/pdf').status_code == 404
+    decide(dr, root, first, 'approve')
+    assert patient.get(url+'/preview').status_code == 404
+    decide(dr, root, first, 'release')
+    for endpoint in ('/preview', '/download', '/pdf'):
+        response = other.get(url+endpoint)
+        assert response.status_code == 404 and response.cache_control.no_store
+    assert send_document(patient, root, category, replacement=first.id, title='Synthetic replacement').status_code == 303
+    second = recent_document()
+    assert second.series == first.series and second.version == 2 and not second.released
+    assert second.storage_key != first.storage_key and second.scan_status == 'pending'
+    assert patient.get(url+'/download').data == original
+    decide(dr, root, second, 'scan', 'approve')
+    assert app.extensions['document_storage'].objects[first.storage_key] == original
+    assert patient.get(url+'/download').status_code == 404
+    assert patient.get(f'{root}/{second.id}/pdf').status_code == 404
+
+
+def test_scan_outage_and_hosted_gate(release):
+    app = release[0]
+    root = path(release, 'documents')
+    patient, dr = as_user(release, 'patient'), as_user(release, 'dr')
+    assert send_document(patient, root, data=synthetic_file(format='PNG'), name='image.png').status_code == 400
+    assert send_document(patient, root).status_code == 303
+    url = f'{root}/{recent_document().id}'
+    def unavailable(data):
+        raise RuntimeError('synthetic private error')
+    app.extensions['document_scanner'] = unavailable
+    response = dr.post(url+'/review', data={'action': 'scan'})
+    assert response.status_code == 503 and b'synthetic private error' not in response.data
+    assert dr.get(url+'/pdf').status_code == 404
+    assert dr.post(url+'/review', data={'action': 'approve'}).status_code == 409
+    app.config['RAMOSOLO_STAGING'] = True
+    assert send_document(patient, root).status_code == 503
+
+
+@pytest.mark.parametrize('public', [True, None, 'false', False])
+def test_private_bucket_required(monkeypatch, public):
+    from unittest.mock import MagicMock
+    backend = PrivateStorage('https://abcdefghijklmnopqrst.supabase.co', 'pilot', 'sb_secret_synthetic')
+    response = MagicMock()
+    response.__enter__.return_value.json.return_value = {'id': 'pilot', 'public': public}
+    monkeypatch.setattr(backend, 'request', lambda method, route: response)
+    if public is False:
+        backend.require_private()
+    else:
+        with pytest.raises(StorageUnavailable):
+            backend.require_private()
+
+
+@pytest.mark.parametrize('failure', ['timeout', 'missing', 'stale', 'unknown', 'blocked'])
+def test_replacement_quarantine(release, monkeypatch, failure):
+    from threading import Event
+    import document_services
+    root = path(release, 'documents')
+    patient, dr = as_user(release, 'patient'), as_user(release, 'dr')
+    assert send_document(patient, root).status_code == 303
+    first = recent_document()
+    decide(dr, root, first, 'scan', 'approve', 'release')
+    assert send_document(patient, root, replacement=first.id).status_code == 303
+    replacement = recent_document()
+    url = f'{root}/{replacement.id}'
+    assert replacement.review_status == 'pending' and replacement.scanned_at is None
+    assert dr.post(url+'/review', data={'action': 'approve'}).status_code == 409
+    resume = Event()
+
+    def scanner(data):
+        if failure == 'timeout':
+            resume.wait(3)
+            return True, 'fixture', True
+        if failure == 'missing':
+            return True, 'fixture'
+        if failure == 'blocked':
+            return False, 'fixture', True
+        return True, 'fixture', False if failure == 'stale' else None
+
+    release[0].extensions['document_scanner'] = scanner
+    monkeypatch.setattr(document_services, 'SCAN_TIMEOUT', 0.1)
+    try:
+        result = dr.post(url+'/review', data={'action': 'scan'})
+        assert result.status_code == (303 if failure == 'blocked' else 503)
+    finally:
+        resume.set()
+    for who in (patient, dr):
+        for endpoint in ('preview', 'preview?embedded=1', 'image', 'pdf', 'download'):
+            assert who.get(url+'/'+endpoint).status_code == 404
+    for action in ('approve', 'release'):
+        assert dr.post(url+'/review', data={'action': action}).status_code == 409
+    assert patient.get(f'{root}/{first.id}/download').status_code == 200
+    db.session.refresh(replacement)
+    assert replacement.scan_status == ('blocked' if failure == 'blocked' else 'pending')
+    assert not replacement.released and replacement.review_status == 'pending'
+
+
+def test_admin_cannot_extract_pdf_or_release_with_read_grant(release):
+    root = path(release, 'documents')
+    patient, dr, admin = [as_user(release, role) for role in ('patient', 'dr', 'admin')]
+    assert send_document(patient, root).status_code == 303
+    doc = recent_document()
+    url = f'{root}/{doc.id}'
+    assert grant(release, 'admin', 'clinical_documents').status_code == 302
+    decide(dr, root, doc, 'scan')
+    assert admin.get(url+'/pdf').status_code == 404
+    assert admin.post(url+'/review', data={'action': 'approve'}).status_code == 404
+    decide(dr, root, doc, 'approve')
+    assert admin.post(url+'/review', data={'action': 'release'}).status_code == 404
+    for endpoint in ('preview', 'preview?embedded=1', 'pdf?download=1'):
+        response = admin.get(url+'/'+endpoint)
+        assert response.status_code == 200 and response.cache_control.no_store
+        assert response.mimetype in ('text/html', 'image/png')
+        assert b'%PDF-' not in response.data and b'/download' not in response.data
+    for endpoint in ('download', 'image'):
+        assert admin.get(url+'/'+endpoint).status_code == 404
+    assert grant(release, 'admin', 'clinical_documents', 'revoke').status_code == 302
+    assert admin.get(url+'/pdf').status_code == 404
