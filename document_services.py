@@ -95,11 +95,16 @@ def storage():
     return backend
 
 
+def scanner_available():
+    return (callable(current_app.extensions.get('document_scanner'))
+            or (current_app.testing and 'pilot_hashes' in current_app.extensions))
+
+
 def uploads_enabled():
     return (not current_app.config['PRODUCTION'] and not current_app.config['RAMOSOLO_STAGING']
             and not os.environ.get('RENDER') and not os.environ.get('RENDER_SERVICE_ID')
             and current_app.config['DOCUMENT_UPLOADS_ENABLED']
-            and callable(current_app.extensions.get('document_scanner'))
+            and scanner_available()
             and (current_app.testing or db.engine.dialect.name == 'postgresql'))
 
 
@@ -279,6 +284,9 @@ _scan_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='document-scan
 
 def scan_document(document):
     """Use an operator-installed private scanner. The result applies to the stored digest."""
+    if 'pilot_hashes' in current_app.extensions:
+        from pilot_queue import enqueue
+        return enqueue(document)
     scanner = current_app.extensions.get('document_scanner')
     if not callable(scanner) or document.storage_status != 'stored' or document.scan_status != 'pending':
         abort(409)

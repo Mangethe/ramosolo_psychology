@@ -5,7 +5,7 @@ from flask import Blueprint, abort, current_app, g, redirect, render_template, r
 from sqlalchemy import select
 from access import accessible_patient, audit, audit_views, require_roles
 from document_services import (EXTENSIONS, MAX_FILE, StorageUnavailable, allowed_categories, create_upload,
-    can_download, can_preview, can_replace, download_allowed, documents_query, load_document, pdf_operation, scan_document, storage, uploads_enabled, verified_bytes)
+    can_download, can_preview, can_replace, download_allowed, documents_query, load_document, pdf_operation, scan_document, scanner_available, storage, uploads_enabled, verified_bytes)
 from extensions import db
 from models.models_documents import CATEGORIES, PatientDocument
 from models.models_permissions import now
@@ -55,7 +55,7 @@ def index(patient_id):
         categories=CATEGORIES, filters=allowed, writable=writable if uploads_enabled() else (),
         manageable=() if g.membership.role == 'patient' else writable,
         can_preview=can_preview, can_download=can_download, downloads=download_allowed(patient),
-        can_replace=can_replace, scanner=callable(current_app.extensions.get('document_scanner')),
+        can_replace=can_replace, scanner=scanner_available(),
         category=category, page=page, more=len(rows) > 25)
 
 
