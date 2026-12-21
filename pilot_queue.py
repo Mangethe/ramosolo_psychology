@@ -179,6 +179,7 @@ def claim(worker, at):
     job.worker, job.generation = worker.id, worker.generation
     job.attempts += 1
     job.lease = secrets.token_urlsafe(32)
+    job.ready = at  # Fixed start for the renewal cap until retry schedules a new attempt.
     job.expires = at + LEASE
     job.fetched = False
     job.signatures = None
@@ -192,7 +193,7 @@ def process(worker, action, body):
     at = clock()
     if action == 'claim':
         return claim(worker, at)
-    if action not in ('fetch', 'result') or type(body.get('document')) is not int:
+    if action not in ('fetch', 'heartbeat', 'result') or type(body.get('document')) is not int:
         abort(400)
     if not 0 < body['document'] < 2**63:
         abort(400)
@@ -242,6 +243,17 @@ def process(worker, action, body):
         abort(409)
     if doc.scan_status != 'pending' or doc.review_status != 'pending':
         abort(409)
+    if action == 'heartbeat':
+        if not job.fetched:
+            abort(409)
+        at = clock()
+        if job.expires <= at:
+            abort(409)
+        renewed = min(at + LEASE, job.ready + 2 * LEASE)
+        if renewed <= at:
+            abort(409)
+        job.expires = renewed
+        return '', 204
     try:
         data = verified_bytes(doc)
     except (StorageUnavailable, KeyError):

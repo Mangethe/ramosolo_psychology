@@ -11,6 +11,7 @@ from sqlalchemy.engine import make_url
 
 from clamav_adapter import ClamAVAdapter
 from extensions import db
+from scan_https_server import network
 from pilot_pipe import scanner_connection
 from pilot_worker import PilotWorker
 import pilot_queue as queue
@@ -35,7 +36,6 @@ def test_real_adapter(isolated_database, tmp_path):
         rehearse(owner)
         with portal(url, objects, data, clamav=True):
             identity, token = queue.provision(1)
-        from multiprocessing.connection import Pipe
         with scanner_connection(os.environ['RAMOSOLO_CLAM_SESSION'], os.environ['RAMOSOLO_CLAM_SID']) as pipe:
             adapter = ClamAVAdapter(pipe)
             for mode in ('interrupt', 'timeout', 'limit', 'scan'):
@@ -47,10 +47,10 @@ def test_real_adapter(isolated_database, tmp_path):
                     link = f'{ROOT_URL}/{index}'
                     assert review(dr, index, 'scan') == 303
                     assert patient.get(link + '/download').status_code == 404
-                    client = app.test_client(use_cookies=False)
-                    worker = PilotWorker.with_clamav(client.post, token, tmp_path, adapter, exercise=mode)
                     adapter.last = None
-                    done = worker.once()
+                    with network(web, objects, data, clamav=True) as (client, _):
+                        worker = PilotWorker.with_clamav(client.post, token, tmp_path, adapter, exercise=mode)
+                        done = worker.once()
                     reply = adapter.last or {}
                     print(mode, adapter.engine, adapter.stamp, 'exit', reply.get('code'),
                           'cleanup', reply.get('cleanup'), 'verdict', reply.get('verdict'),

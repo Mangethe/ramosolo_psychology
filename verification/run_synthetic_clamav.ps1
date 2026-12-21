@@ -1,12 +1,13 @@
 param(
     [string]$Repository = (Split-Path -Parent $PSScriptRoot),
     [string]$Python = (Join-Path $Repository '.venv/Scripts/python.exe'),
+    [string]$PostgresBin = (Join-Path $Repository '.pilot/pgsql/bin'),
+    [string]$PdfDependencies,
     [int]$DeadlineSeconds = 600
 )
 $ErrorActionPreference = 'Stop'
 $runtime = 'C:\ProgramData\RamosoloScanPilot\engine\local-adapter\clamav_runtime.py'
 $scratch = 'C:\ProgramData\RamosoloScanPilot\scan-tmp'
-$postgresBin = "$Repository/.pilot/pgsql/bin"
 $package = "$Repository/runtime-package/1.0.1"
 $session = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(16)).ToLowerInvariant()
 $sid = ([Security.Principal.NTAccount]::new("$env:COMPUTERNAME\RamosoloScan")).Translate([Security.Principal.SecurityIdentifier]).Value
@@ -41,6 +42,9 @@ $psi.ArgumentList.Add('tests/test_windows_clamav.py')
 $psi.Environment['RAMOSOLO_CLAM_SESSION'] = $session
 $psi.Environment['RAMOSOLO_CLAM_SID'] = $sid
 $psi.Environment['PYTHONPATH'] = "$Repository;$Repository\tests"
+if ($PdfDependencies) {
+    $psi.Environment['PYTHONPATH'] += ";" + (Resolve-Path -LiteralPath $PdfDependencies).Path
+}
 $psi.Environment['PYTHON_DOTENV_DISABLED'] = '1'
 $psi.Environment['RAMOSOLO_POSTGRES_BIN'] = $postgresBin
 $psi.Environment['RAMOSOLO_POSTGRES_MAJOR'] = '17'
@@ -95,7 +99,7 @@ $stderrTask = $test.StandardError.ReadToEndAsync()
             if ($output -match '(?i)\bskipped\b' -or $output -notmatch '\b1 passed\b') { throw 'focused_test_not_confirmed_or_skipped' }
             $output -split "`r?`n" | Where-Object { $_ -match '^Isolated scan rehearsal server_version_num ' -or $_ -match '^(interrupt|timeout|limit|scan) (ClamAV |None )' }
             'restricted_runtime_identity=RamosoloScan;sid_verified=true;pipe_session_verified=true'
-            'focused_test_passed;postgresql_17_12_verified'
+            'focused_test_passed;postgresql_17_12_verified;worker_loopback_https=true'
             exit 0
         }
         if ($scanner.HasExited -and $scanner.ExitCode -ne 0) { throw "restricted_exit_$($scanner.ExitCode)" }

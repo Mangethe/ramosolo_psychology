@@ -283,3 +283,37 @@ def test_synthetic_and_real_engine_labels_are_separate(pilot):
     job = post('claim').json
     assert post('result', dict(job, engine='ClamAV 1.4.7 daily/28218 main/63 bytecode/339',
                                signatures=worker.clock(), verdict='clean')).status_code == 400
+
+
+def test_heartbeat_only_extends_a_live_fetched_lease(pilot):
+    post, doc, clock, worker, _ = pilot
+    job = post('claim').json
+    start = clock[0]
+    assert post('heartbeat', job).status_code == 409
+    assert post('fetch', job).status_code == 200
+    clock[0] += timedelta(minutes=4)
+    assert post('heartbeat', dict(job, checksum='0' * 64)).status_code == 404
+    assert post('heartbeat', job).status_code == 204
+    db.session.expire_all()
+    assert db.session.get(q.Job, doc.id).expires == start + timedelta(minutes=9)
+    clock[0] += timedelta(minutes=4)
+    assert post('heartbeat', job).status_code == 204
+    db.session.expire_all()
+    assert db.session.get(q.Job, doc.id).expires == start + 2 * q.LEASE
+    clock[0] = start + 2 * q.LEASE
+    assert post('heartbeat', job).status_code == 409
+    assert post('result', result(worker, job)).status_code == 409
+    assert doc.scan_status == 'pending' and not doc.released
+
+
+def test_heartbeat_denial_stops_before_scanning(pilot):
+    _, doc, _, worker, _ = pilot
+    transport = worker.post
+    def deny(path, **kw):
+        if path.endswith('/heartbeat'):
+            kw['headers'] = {}
+        return transport(path, **kw)
+    worker.post = deny
+    worker.scan = lambda _: pytest.fail('unexpected scan')
+    assert not worker.once() and worker.stopped
+    assert doc.scan_status == 'pending' and not doc.released

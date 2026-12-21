@@ -47,6 +47,8 @@ class PilotWorker:
         data = fetched.data
         if len(data) > 2097152 or sha256(data).hexdigest() != job['checksum']:
             return False
+        if self.call('heartbeat', job).status_code != 204:
+            return False
         cipher = Fernet(Fernet.generate_key())
         try:
             with TemporaryFile(dir=self.spool) as temp:
