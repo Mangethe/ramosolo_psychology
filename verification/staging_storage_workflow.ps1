@@ -15,6 +15,10 @@ $script:StagingSize = 5012
 
 function Protect-StagingRunManifest {
     param([Parameter(Mandatory)][string]$Path)
+    if(!$IsWindows){
+        [IO.File]::SetUnixFileMode($Path,[IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite)
+        return
+    }
     $identity=[Security.Principal.WindowsIdentity]::GetCurrent().Name
     $acl=Get-Acl -LiteralPath $Path
     $acl.SetAccessRuleProtection($true,$false)
