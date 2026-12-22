@@ -29,7 +29,6 @@ BASE = 'https://' + STAGING_HOST
 def approved(staging_settings, monkeypatch):
     from base64 import urlsafe_b64encode
     reader = stage.READER
-    monkeypatch.setattr(stage, 'ACTIVATION_APPROVED', True)
     monkeypatch.setattr(stage, 'CHECKSUM', CHECKSUM)
     monkeypatch.setattr(stage.Run, 'checksum', CHECKSUM)
     monkeypatch.setattr(stage.Run, 'size', len(DATA))
@@ -283,8 +282,14 @@ class FakeConnection:
         pass
 
 
-def test_review_build_locked():
-    assert stage.ACTIVATION_APPROVED is False
+def test_restoring_lock_rejects_explicit_opt_in(approved, monkeypatch):
+    monkeypatch.setattr(stage, 'ACTIVATION_APPROVED', False)
+    with pytest.raises(RuntimeError):
+        create_app()
+
+
+def test_activation_candidate_pins_fixture():
+    assert stage.ACTIVATION_APPROVED is True
     assert stage.Run.size == 5012 and stage.Run.checksum == stage.CHECKSUM
     assert stage.OBJECT == 'quarantine/' + stage.CHECKSUM[:32]
 

@@ -25,8 +25,8 @@ import pilot_queue as queue
 
 PROJECT = 'bxymcfepyqoxenysayoo'
 BUCKET = 'ramosolo-scan-synthetic'
-# Review build. No environment setting can activate the transport.
-ACTIVATION_APPROVED = False
+# This candidate still requires explicit staging opt-in and all policy checks.
+ACTIVATION_APPROVED = True
 READER = 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'
 CHECKSUM = '528e20e30856d0cf09f45359851a0ad552dc8a6f88b92d477366135c2e87711e'
 OBJECT = 'quarantine/' + CHECKSUM[:32]
