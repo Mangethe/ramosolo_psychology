@@ -2,13 +2,14 @@ param(
     [string]$Repository = (Split-Path -Parent $PSScriptRoot),
     [string]$Python = (Join-Path $Repository '.venv/Scripts/python.exe'),
     [string]$PostgresBin = (Join-Path $Repository '.pilot/pgsql/bin'),
+    [string]$RuntimePackage = (Join-Path $Repository 'runtime-package/1.0.1'),
     [string]$PdfDependencies,
     [int]$DeadlineSeconds = 600
 )
 $ErrorActionPreference = 'Stop'
 $runtime = 'C:\ProgramData\RamosoloScanPilot\engine\local-adapter\clamav_runtime.py'
 $scratch = 'C:\ProgramData\RamosoloScanPilot\scan-tmp'
-$package = "$Repository/runtime-package/1.0.1"
+$package = $RuntimePackage
 $session = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(16)).ToLowerInvariant()
 $sid = ([Security.Principal.NTAccount]::new("$env:COMPUTERNAME\RamosoloScan")).Translate([Security.Principal.SecurityIdentifier]).Value
 if (!(Test-Path -LiteralPath $Python -PathType Leaf)) { throw 'launcher_python_missing' }
@@ -49,6 +50,7 @@ $psi.Environment['PYTHON_DOTENV_DISABLED'] = '1'
 $psi.Environment['RAMOSOLO_POSTGRES_BIN'] = $postgresBin
 $psi.Environment['RAMOSOLO_POSTGRES_MAJOR'] = '17'
 $psi.Environment['RAMOSOLO_SCAN_REQUIRE_1712'] = '1'
+$psi.Environment['RAMOSOLO_WORKER_DIAGNOSTICS'] = '1'
 $psi.Environment['TEMP'] = 'C:\Temp'
 $psi.Environment['TMP'] = 'C:\Temp'
 $psi.Environment['TMPDIR'] = 'C:\Temp'
@@ -72,7 +74,7 @@ try {
     if(($launch.ArgumentList -join ' ').Length + 30 -ge 1024){throw 'command_too_long'}
     $scanner=[Diagnostics.Process]::Start($launch)
     $launch.Password=$null
-$psi.Environment["RAMOSOLO_STOP_AT_REVIEW"]="1"
+$psi.Environment['RAMOSOLO_STOP_AT_REVIEW']='1'
 $null = $test.Start()
 $stdoutTask = $test.StandardOutput.ReadToEndAsync()
 $stderrTask = $test.StandardError.ReadToEndAsync()
@@ -86,6 +88,11 @@ $stderrTask = $test.StandardError.ReadToEndAsync()
                 if (!$scanner.HasExited) { try { $scanner.Kill($true); $null=$scanner.WaitForExit(5000) } catch {} }
             }
             $output = $stdoutTask.GetAwaiter().GetResult() + "`n" + $stderrTask.GetAwaiter().GetResult()
+            $events = @([regex]::Matches($output, '(?m)^pilot-event (startup|pipe|budget|signatures|claim|decode|fetch|checksum|heartbeat|spool|scan|result|cleanup|complete) (started|ok|response_format|timeout|dns|tls|permission|eof|io|unexpected|window|unavailable|http|invalid|scanner_error|limit|blocked|cleanup_failed) (-|-?[0-9]{1,3})$'))
+            $last = if ($events.Count) { $events[-1].Groups } else { $null }
+            $failureCategory = if ($test.ExitCode -eq 0) { 'ok' } elseif ($null -ne $last -and $last[2].Value -notin @('started','ok')) { $last[2].Value } else { 'test_failure' }
+            $failureStage = if ($null -ne $last) { $last[1].Value } else { 'startup' }
+            "worker_stage=$failureStage;exit_code=$($test.ExitCode);error_category=$failureCategory;elapsed_ms=$([int]$watch.Elapsed.TotalMilliseconds)"
             if ($test.ExitCode -ne 0) {
                 foreach($m in [regex]::Matches($output, "(?:test_windows_clamav|clamav_adapter|pilot_pipe|pilot_worker|test_independent_postgres)\.py:\d+|Isolated scan rehearsal server_version_num \d+")) { $m.Value }
                 $output -split "`r?`n" | Where-Object {

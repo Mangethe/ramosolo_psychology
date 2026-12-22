@@ -3,6 +3,8 @@ import http.client
 import json as codec
 import ssl
 
+from pilot_diagnostics import ResponseFormatError
+
 
 class Reply:
     def __init__(self, status, data):
@@ -13,7 +15,7 @@ class Reply:
         try:
             return codec.loads(self.data)
         except (ValueError, UnicodeError):
-            raise OSError('Invalid worker response') from None
+            raise ResponseFormatError('Invalid worker response') from None
 
 
 STAGING_HOST = 'ramosolo-staging-9snx.onrender.com'
@@ -43,14 +45,27 @@ class LocalHTTPS:
                 'Authorization': headers['Authorization'], 'Content-Type': 'application/json'})
             response = connection.getresponse()
             if response.status != 200:
+                if response.status == 204 and response.length in (0, None):
+                    return Reply(204, b'')
                 return Reply(response.status, b'')
             fetch = path.endswith('/fetch')
             limit = 2097152 if fetch else 2048
             expected = 'application/octet-stream' if fetch else 'application/json'
-            if (response.headers.get_content_type() != expected or response.length is None
-                    or not 0 < response.length <= limit):
-                raise OSError('Invalid worker response')
-            return Reply(200, response.read())
+            declared = response.length
+            if response.headers.get_content_type() != expected:
+                raise ResponseFormatError('Invalid worker response: content type')
+            if declared is not None and not 0 < declared <= limit:
+                raise ResponseFormatError('Invalid worker response: length')
+            data = (response.read(declared) if declared is not None
+                    else response.read(limit + 1))
+            if not 0 < len(data) <= limit or (declared is not None and len(data) != declared):
+                raise ResponseFormatError('Invalid worker response: body length')
+            if not fetch:
+                try:
+                    codec.loads(data)
+                except (ValueError, UnicodeError):
+                    raise ResponseFormatError('Invalid worker response') from None
+            return Reply(200, data)
         except http.client.HTTPException:
             raise OSError('Worker connection interrupted') from None
         finally:
