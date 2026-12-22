@@ -10,6 +10,9 @@ $ErrorActionPreference='Stop'
 $backupCore=Join-Path $PSScriptRoot 'staging_backup_core.ps1'
 if(!(Test-Path -LiteralPath $backupCore -PathType Leaf)){throw 'backup_core_missing'}
 . $backupCore
+$workflowCore=Join-Path $PSScriptRoot 'staging_storage_workflow.ps1'
+if(!(Test-Path -LiteralPath $workflowCore -PathType Leaf)){throw 'storage_workflow_core_missing'}
+. $workflowCore
 $bucket='ramosolo-scan-synthetic'; $project='bxymcfepyqoxenysayoo'
 $size=5012; $sha='528e20e30856d0cf09f45359851a0ad552dc8a6f88b92d477366135c2e87711e'
 function Get-VerifiedLocalInputs {
@@ -38,4 +41,6 @@ if($Action -eq 'backup') {
     'protected_backup=PASS;encrypted_container=operator_mounted;key_material=separate;object_bytes=5012;checksum=match'
     exit 0
 }
+if($Action -eq 'activate'){throw 'activation_disabled'}
+if($Action -in @('prepare','cleanup')){throw 'hosted_actions_locked_mocked_service_tests_only'}
 throw 'hosted_execution_not_implemented_or_authorized'

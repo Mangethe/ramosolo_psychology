@@ -9,6 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'verification/staging_storage_operator.ps1'
 CORE = ROOT / 'verification/staging_backup_core.ps1'
+WORKFLOW = ROOT / 'verification/staging_storage_workflow.ps1'
 FIXTURE_BYTES = b'%PDF-' + b'x' * 5000 + b'%%EOF'
 
 
@@ -31,6 +32,7 @@ def setup_case(tmp_path, *, fixture_bytes=FIXTURE_BYTES):
                                     f"$backupCore='{CORE.as_posix()}'").replace(
                                         '5012', str(len(fixture_bytes))).replace(
                                             '528e20e30856d0cf09f45359851a0ad552dc8a6f88b92d477366135c2e87711e', expected_sha))
+    shutil.copyfile(WORKFLOW, tmp_path / 'staging_storage_workflow.ps1')
     return fixture, policy, manifest, tmp_path / 'backup-volume', expected_sha
 
 
@@ -92,6 +94,7 @@ def test_operator_confirmed_backup_delegates_to_core(tmp_path):
                                                 '528e20e30856d0cf09f45359851a0ad552dc8a6f88b92d477366135c2e87711e', expected_sha)
     script = script.replace("if($drive -eq [IO.Path]::GetPathRoot((Resolve-Path -LiteralPath $Fixture).Path)) { throw 'backup_must_be_separate_volume' }", "if($false) { throw 'backup_must_be_separate_volume' }")
     shutil.copyfile(CORE, tmp_path / 'staging_backup_core.ps1')
+    shutil.copyfile(WORKFLOW, tmp_path / 'staging_storage_workflow.ps1')
     local.write_text(script)
     result = subprocess.run(['pwsh', '-NoProfile', '-File', str(local), '-Action', 'backup',
         '-Fixture', str(fixture), '-Policy', str(policy), '-ArtifactManifest', str(manifest),
@@ -101,6 +104,17 @@ def test_operator_confirmed_backup_delegates_to_core(tmp_path):
     assert result.returncode == 0, result.stderr
     assert 'protected_backup=PASS' in result.stdout
     assert target.is_dir()
+
+
+@pytest.mark.parametrize('action,error', [
+    ('prepare', 'hosted_actions_locked_mocked_service_tests_only'),
+    ('cleanup', 'hosted_actions_locked_mocked_service_tests_only'),
+    ('activate', 'activation_disabled'),
+])
+def test_operator_keeps_hosted_actions_locked(tmp_path, action, error):
+    result, target, _, _ = invoke(tmp_path, action)
+    assert result.returncode != 0 and error in result.stderr
+    assert not target.exists()
 
 
 def test_core_readback_failure_cleans_owned_partial(tmp_path):
@@ -152,4 +166,108 @@ def test_core_preserves_preexisting_backup_on_failure(tmp_path):
     result, target, _, _ = run_core(tmp_path, preexisting_target=True)
     assert result.returncode != 0 and 'backup_target_exists' in result.stderr
     assert (target / 'sentinel').read_text() == 'keep backup'
+
+
+def workflow_case(tmp_path, prepare=True, fail_create='', fail_delete='', conflict=False, wrong_target=False,
+                  dispatch=False, tamper=False, repeat_cleanup=False, cleanup_partial=False):
+    fixture, _, _, backup_root, expected_sha = setup_case(tmp_path)
+    run_manifest = tmp_path / 'run-manifest.json'
+    backup_dir = tmp_path / 'verified-backup'
+    backup_dir.mkdir()
+    (backup_dir / 'synthetic.pdf').write_bytes(FIXTURE_BYTES)
+    backup_manifest = backup_dir / 'manifest.json'
+    backup_manifest.write_text(json.dumps({'schema': 1, 'candidate': 'ce28d23b37c133110f65e27b1b456d52c0dbc2e5',
+        'policy_sha256': 'policy', 'object_key': 'quarantine/528e20e30856d0cf09f45359851a0ad5',
+        'size': len(FIXTURE_BYTES), 'mime': 'application/pdf', 'sha256': expected_sha,
+        'encryption': 'operator-confirmed-mounted-VeraCrypt-container'}))
+    artifacts = tmp_path / 'reviewed.json'
+    reviewed_paths = [WORKFLOW, CORE, SCRIPT]
+    artifacts.write_text(json.dumps({'files': [{'path': str(p), 'sha256': sha256(p.read_bytes()).hexdigest()}
+                                                for p in reviewed_paths]}))
+    powershell = tmp_path / 'mock-workflow.ps1'
+    p = lambda value: str(value).replace("'", "''").replace('\\', '/')
+    source = WORKFLOW.read_text().replace("$script:StagingProject = 'bxymcfepyqoxenysayoo'", "$script:StagingProject = 'bxymcfepyqoxenysayoo'")
+    source += f"\n$script:StagingSha='{expected_sha}'\n$script:StagingSize={len(FIXTURE_BYTES)}\n$script:StagingObject='quarantine/528e20e30856d0cf09f45359851a0ad5'\n"
+    ps_bool = lambda value: '$true' if value else '$false'
+    mock = f'''
+$script:state=@{{resources=@{{}};calls=[Collections.Generic.List[string]]::new();fail_create='{fail_create}';fail_delete='{fail_delete}';conflict={ps_bool(conflict)};wrong_target={ps_bool(wrong_target)};dispatch={ps_bool(dispatch)};deleted_once=$false}}
+$service={{ param($op,$r)
+  $kindLabel=if($r -is [System.Collections.IDictionary] -and $r.Contains('kind')){{[string]$r.kind}}else{{''}}
+  $script:state.calls.Add([string]$op+':'+$kindLabel)
+  switch($op) {{
+    'InspectTarget' {{ return @{{project=$(if($script:state.wrong_target){{'wrong-project'}}else{{$r.project}});dispatch_active=$script:state.dispatch;conflicts=$(if($script:state.conflict){{@('occupied')}}else{{@()}})}} }}
+    'CreateResource' {{ if($script:state.fail_create -eq $r.kind){{return @{{created=$false;no_mutation=$true;error='synthetic_create_failure'}}}}; if($script:state.resources.ContainsKey([string]$r.kind)){{throw 'synthetic_conflict'}}; $id=[string]$r.kind+'-'+[string]$r.run_id; $script:state.resources[[string]$r.kind]=@{{id=$id;kind=$r.kind;project=$r.project;run_id=$r.run_id;expected_state=$r.expected_state}}; return @{{id=$id;kind=$r.kind;project=$r.project;run_id=$r.run_id;expected_state=$r.expected_state}} }}
+    'InspectResource' {{ if(!$script:state.resources.ContainsKey([string]$r.kind)){{return @{{absent=$true}}}}; $x=$script:state.resources[[string]$r.kind]; return @{{id=$x.id;kind=$x.kind;project=$x.project;run_id=$x.run_id;expected_state=$x.expected_state;absent=$false;empty=($r.kind -eq 'bucket' -and !$script:state.resources.ContainsKey('object'))}} }}
+    'DeleteObjectBytes' {{ $script:state.resources.Remove('object'); return @{{ok=$true;api='storage'}} }}
+    'DeleteResource' {{ $script:state.resources.Remove([string]$r.kind); if($script:state.fail_delete -eq $r.kind -and !$script:state.deleted_once){{$script:state.deleted_once=$true;throw 'synthetic_interrupted_cleanup'}}; return @{{ok=$true}} }}
+    default {{ throw 'mock_unknown_operation' }}
+  }}
+}}
+'''
+    call = f"Invoke-StagingPrepare -Service $service -RunManifestPath '{p(run_manifest)}' -BackupManifest '{p(backup_manifest)}' -ArtifactManifest '{p(artifacts)}'" if prepare else ''
+    if prepare and not fail_create and not conflict and not wrong_target and not dispatch:
+        call += f"; Invoke-StagingCleanup -Service $service -RunManifestPath '{p(run_manifest)}'"
+        if tamper:
+            call = f"Invoke-StagingPrepare -Service $service -RunManifestPath '{p(run_manifest)}' -BackupManifest '{p(backup_manifest)}' -ArtifactManifest '{p(artifacts)}'; $m=Get-Content '{p(run_manifest)}' -Raw|ConvertFrom-Json; $m.resources=@(); $m|ConvertTo-Json -Depth 12|Set-Content '{p(run_manifest)}'; Invoke-StagingCleanup -Service $service -RunManifestPath '{p(run_manifest)}'"
+        if fail_delete:
+            call = f"Invoke-StagingPrepare -Service $service -RunManifestPath '{p(run_manifest)}' -BackupManifest '{p(backup_manifest)}' -ArtifactManifest '{p(artifacts)}'; try{{Invoke-StagingCleanup -Service $service -RunManifestPath '{p(run_manifest)}'}}catch{{'cleanup_interrupted'}}; Invoke-StagingCleanup -Service $service -RunManifestPath '{p(run_manifest)}'"
+        if repeat_cleanup:
+            call += f"; Invoke-StagingCleanup -Service $service -RunManifestPath '{p(run_manifest)}'"
+    elif prepare and fail_create and cleanup_partial:
+        call = f"try{{Invoke-StagingPrepare -Service $service -RunManifestPath '{p(run_manifest)}' -BackupManifest '{p(backup_manifest)}' -ArtifactManifest '{p(artifacts)}'}}catch{{'prepare_failed'}}; Invoke-StagingCleanup -Service $service -RunManifestPath '{p(run_manifest)}'"
+    powershell.write_text(source + '\n' + mock + '\ntry {' + call + "; 'calls='+($script:state.calls -join ','); exit 0 } catch { Write-Error $_; exit 1 }\n")
+    result = subprocess.run(['pwsh', '-NoProfile', '-File', str(powershell)], capture_output=True, text=True, timeout=60)
+    return result, run_manifest
+
+
+def test_mock_prepare_and_cleanup_use_reviewed_order_and_repeat_safely(tmp_path):
+    result, manifest_path = workflow_case(tmp_path, repeat_cleanup=True)
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest['status'] == 'cleaned'
+    assert all(resource['status'] == 'deleted' for resource in manifest['resources'])
+    assert 'DeleteObjectBytes:' in result.stdout
+    ordered_deletes = ['DeleteResource:worker', 'DeleteResource:job', 'DeleteResource:document',
+                       'DeleteObjectBytes:', 'DeleteResource:bucket']
+    positions = [result.stdout.index(operation) for operation in ordered_deletes]
+    assert positions == sorted(positions)
+
+
+def test_mock_prepare_partial_failure_records_owned_resources_for_cleanup(tmp_path):
+    result, manifest_path = workflow_case(tmp_path, fail_create='job')
+    assert result.returncode != 0 and 'prepare_resource_creation_failed_without_mutation' in result.stderr
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest['pending_kind'] is None and manifest['status'] == 'partial'
+    assert [resource['kind'] for resource in manifest['resources']] == ['bucket', 'object', 'document']
+
+
+def test_mock_cleanup_completes_known_partial_preparation(tmp_path):
+    cleaned, manifest_path = workflow_case(tmp_path, fail_create='job', cleanup_partial=True)
+    assert cleaned.returncode == 0, cleaned.stderr
+    assert 'prepare_failed' in cleaned.stdout
+    assert json.loads(manifest_path.read_text())['status'] == 'cleaned'
+
+
+@pytest.mark.parametrize('options,error', [
+    ({'conflict': True}, 'preexisting_or_conflicting_resource'),
+    ({'wrong_target': True}, 'service_wrong_target'),
+    ({'dispatch': True}, 'dispatch_active'),
+])
+def test_mock_prepare_stops_before_changes_on_target_conflict(tmp_path, options, error):
+    result, manifest_path = workflow_case(tmp_path, **options)
+    assert result.returncode != 0 and error in result.stderr
+    assert not manifest_path.exists()
+    assert 'CreateResource' not in result.stdout
+
+
+def test_mock_cleanup_rejects_tampered_run_manifest(tmp_path):
+    result, _ = workflow_case(tmp_path, tamper=True)
+    assert result.returncode != 0 and 'run_manifest_integrity_mismatch' in result.stderr
+
+
+def test_mock_cleanup_resumes_interruption_after_service_delete(tmp_path):
+    result, manifest_path = workflow_case(tmp_path, fail_delete='job')
+    assert result.returncode == 0, result.stderr
+    assert 'cleanup_interrupted' in result.stdout
+    assert json.loads(manifest_path.read_text())['status'] == 'cleaned'
 
