@@ -1,12 +1,12 @@
 # Staging worker transport review
 
-This candidate contains a locked worker API and an explicitly selected HTTPS client. It does not configure a hosted service, start a worker, grant access, mint a token, install a migration or enable browser uploads. The [loopback rehearsal](worker-https-rehearsal.md) remains independent. Its proposed staging registration is implemented here for review only.
+This candidate contains a disabled-by-default worker API and an explicitly selected HTTPS client. It does not configure a hosted service, start a worker, grant access, mint a token, install a migration or enable browser uploads. The [loopback rehearsal](worker-https-rehearsal.md) remains independent. Its proposed staging registration is implemented here for review only.
 
 ## Approval boundary
 
 Use only the existing staging web service at `ramosolo-staging-9snx.onrender.com` and staging project `bxymcfepyqoxenysayoo`. No production or practice target is allowed. No paid worker is required. A reviewer must independently confirm the synthetic institution, object key, worker row, reader identity and fixture digest before authorising any future activation. The code cannot determine from PDF bytes whether a person is fictitious.
 
-Review build only. With STAGING_SCAN_ENABLED absent the routes are absent. Even explicit opt-in fails startup because ACTIVATION_APPROVED is false. Only isolated tests override the lock. No new hosted configuration is authorised.
+The base commit sets ACTIVATION_APPROVED to true. Dispatch stays disabled with STAGING_SCAN_ENABLED absent or zero. Keep dispatch and browser uploads disabled. This policy review authorises no hosted changes.
 
 | Review input | Required constraint |
 | --- | --- |
@@ -52,14 +52,26 @@ Flask rejects mismatched claims locally. Every accepted operation requires [Auth
 
 [Operation identifiers](https://github.com/supabase/storage/blob/master/src/http/routes/operations.ts) and [exact operation helper](https://supabase.com/docs/guides/storage/schema/helper-functions) reviewed against upstream source. The target service version and effective enforcement remain unverified.
 
-| Resource | Only permitted SELECT operation | Negative probes |
+| Resource | Permitted SELECT operations | Negative probes |
 | --- | --- | --- |
 | storage.buckets | storage.bucket.get for the exact private metadata row | storage.bucket.list must yield no rows, including the approved bucket |
-| storage.objects | storage.object.get_authenticated for the exact fixture | object.list, list_v2, sign, sign_many, sign_upload_url, info, transforms and S3 must return no content, rows or usable URLs |
+| storage.objects | `storage.object.get_authenticated` and `object.get_authenticated_info` for the exact fixture | object.list, list_v2, sign, sign_many, sign_upload_url, public reads, other info operations, transforms and S3 must return no content, rows or usable URLs |
 
 Two permissive SELECT policies grant the exact reads. Eight restrictive PUBLIC policies constrain each table across SELECT, INSERT, UPDATE and DELETE. A later permissive OR cannot widen the reader or target while these restrictions hold. Other identities on other buckets gain nothing and retain their ordinary policy evaluation. Missing operations do not match. RLS can filter listings to an empty success. Inspect results as well as status. Test anonymous, other authenticated, wrong session, expired, revoked, wrong path and wrong bucket. Deny creates, overwrites, copy, move and deletion. No policy grants underlying SQL privileges. Stop on unexpected access or if either required GET fails.
 
 Migration 022 is already applied. Leave it unchanged. No hosted policy, credential, bucket, upload, round trip or deployment was exercised for this candidate.
+
+### Authenticated metadata correction
+
+Base `0985b28bb5997a8685653f09c608e9c79f16667c`. Corrected template SHA-256 over the Git blob with LF line endings is `09c14271186a9cd6ba1019fe8f7ab39af7bad7476b01c273f83037390844e031`.
+
+On 22 December 2026 the owner upload returned 200. The encrypted source archive and manifest were authenticated and read locally. The project, private bucket, key, size, MIME and source digest matched the fixture above. Read-only comparisons against the edge upload and authenticated download paths and the internal Storage info path confirmed the exact same bucket and key. No signed URLs, headers, session values or raw logs are included here.
+
+During the positive probe (17:52:39–17:52:55 UTC), bucket metadata returned 200. The authenticated object GET returned 400. Storage logged `object.get_authenticated_info` with `NoSuchKey` and no successful byte read. A later denial probe during cleanup is separate. This rules out an incorrect requested key. No hosted byte digest was obtained. The logs cannot exclude other causes such as service routing, object state or claim evaluation.
+
+The staging catalog confirmed that authenticated can execute `storage.operation()` and `storage.allow_only_operation(text)`. The helper compares exact names after stripping one optional `storage.` prefix. The original object policies excluded the observed info operation. Both SELECT predicates now group two exact helper calls under the existing AND conditions. Both are needed because the permissive policy grants visibility and the restrictive boundary independently limits it. The change also permits direct authenticated metadata retrieval for this one row during the bound session and window. RLS cannot distinguish internal and direct requests using the same operation. A future negative probe must distinguish that operation from HEAD or other metadata operations. Do not expand the allowlist if another probe fails.
+
+Run `python -m pytest -q tests/test_storage_reader_policy.py` with the repository's disposable local PostgreSQL binaries. The source check reverses just the two edits and verifies the original SHA-256. The SQL test uses real RLS with synthetic tables, claims and operation settings. It reproduces the old metadata denial and exercises both reads, rollback, expiry and denial cases before and after adding broad permissive policies. Environments without those binaries skip the SQL test. Hosted enforcement and full download with this correction remain unverified.
 
 ## Recovery and evidence
 

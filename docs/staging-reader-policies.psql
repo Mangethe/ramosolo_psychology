@@ -94,7 +94,8 @@ AS RESTRICTIVE FOR SELECT TO PUBLIC USING (
     AND extract(epoch FROM statement_timestamp()) < :'pilot_until'::bigint
     AND bucket_id = 'ramosolo-scan-synthetic' AND name = 'quarantine/528e20e30856d0cf09f45359851a0ad5'
     AND metadata->>'size' = '5012' AND metadata->>'mimetype' = 'application/pdf'
-    AND storage.allow_only_operation('storage.object.get_authenticated'))
+    AND (storage.allow_only_operation('storage.object.get_authenticated')
+      OR storage.allow_only_operation('object.get_authenticated_info')))
 );
 CREATE POLICY pilot_objects_insert_boundary ON storage.objects
 AS RESTRICTIVE FOR INSERT TO PUBLIC WITH CHECK (bucket_id IS DISTINCT FROM 'ramosolo-scan-synthetic' AND
@@ -120,7 +121,8 @@ AS PERMISSIVE FOR SELECT TO authenticated USING (
     AND extract(epoch FROM statement_timestamp()) < :'pilot_until'::bigint
     AND bucket_id = 'ramosolo-scan-synthetic' AND name = 'quarantine/528e20e30856d0cf09f45359851a0ad5'
     AND metadata->>'size' = '5012' AND metadata->>'mimetype' = 'application/pdf'
-    AND storage.allow_only_operation('storage.object.get_authenticated')
+    AND (storage.allow_only_operation('storage.object.get_authenticated')
+      OR storage.allow_only_operation('object.get_authenticated_info'))
 );
 COMMIT;
 \unset pilot_session
