@@ -1,0 +1,127 @@
+-- PROPOSAL ONLY. psql 17, staging migration owner, no echo or tracing.
+-- No Auth account, session, bucket, object, schema grant or database role is created here.
+-- Bind only after separate approval and owner verification of the staged identity and object.
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL search_path = pg_catalog;
+-- Each gset must return exactly one row. Never print the session variable.
+SELECT true AS approved_shape
+WHERE current_database() = 'postgres' AND current_user = 'postgres'
+  AND (SELECT count(*) FROM storage.buckets) = 1
+  AND EXISTS (SELECT FROM storage.buckets WHERE id = 'ramosolo-scan-synthetic'
+    AND name = id AND public IS FALSE AND file_size_limit = 2097152
+    AND allowed_mime_types = ARRAY['application/pdf']::text[])
+  AND (SELECT count(*) FROM storage.objects) = 1
+  AND EXISTS (SELECT FROM storage.objects WHERE bucket_id = 'ramosolo-scan-synthetic'
+    AND name = 'quarantine/528e20e30856d0cf09f45359851a0ad5' AND metadata->>'size' = '5012'
+    AND metadata->>'mimetype' = 'application/pdf')
+  AND (SELECT count(*) FROM pg_class WHERE oid IN ('storage.buckets'::regclass,
+    'storage.objects'::regclass) AND relrowsecurity) = 2
+  AND NOT EXISTS (SELECT FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid
+    WHERE c.relnamespace='storage'::regnamespace)
+  AND (SELECT count(*) FROM pg_roles WHERE rolname IN ('anon','authenticated')
+    AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcanlogin) = 2
+  AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member IN ('anon'::regrole,'authenticated'::regrole))
+\gset
+-- Supply the same fixed UTC seconds as Flask START and END. Missing inputs abort.
+SELECT id::text AS pilot_session
+FROM auth.sessions WHERE user_id = 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid
+  AND :'pilot_start' ~ '^[0-9]{10}$' AND :'pilot_until' ~ '^[0-9]{10}$'
+  AND :'pilot_until'::bigint - :'pilot_start'::bigint BETWEEN 1 AND 900
+  AND extract(epoch FROM clock_timestamp()) < :'pilot_until'::bigint
+  AND (not_after IS NULL OR extract(epoch FROM not_after) >= :'pilot_until'::bigint)
+\gset
+
+-- Deny extra rows even if another permissive policy is later added.
+CREATE POLICY pilot_buckets_read_boundary ON storage.buckets
+AS RESTRICTIVE FOR SELECT TO PUBLIC USING (
+  (id IS DISTINCT FROM 'ramosolo-scan-synthetic' AND
+    (SELECT auth.uid()) IS DISTINCT FROM 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid)
+  OR (current_user = 'authenticated'
+    AND (SELECT auth.uid()) = 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid
+    AND (SELECT auth.jwt()->>'session_id') = :'pilot_session'
+    AND (SELECT auth.jwt()->>'iss') = 'https://bxymcfepyqoxenysayoo.supabase.co/auth/v1'
+    AND (SELECT auth.jwt()->>'aud') = 'authenticated'
+    AND (SELECT auth.jwt()->>'is_anonymous') = 'false'
+    AND (SELECT auth.jwt()->>'exp')::bigint >= :'pilot_until'::bigint
+    AND extract(epoch FROM statement_timestamp()) >= :'pilot_start'::bigint
+    AND extract(epoch FROM statement_timestamp()) < :'pilot_until'::bigint
+    AND id = 'ramosolo-scan-synthetic' AND name = id AND public IS FALSE
+    AND file_size_limit = 2097152 AND allowed_mime_types = ARRAY['application/pdf']::text[]
+    AND storage.allow_only_operation('storage.bucket.get'))
+);
+CREATE POLICY pilot_buckets_insert_boundary ON storage.buckets
+AS RESTRICTIVE FOR INSERT TO PUBLIC WITH CHECK (id IS DISTINCT FROM 'ramosolo-scan-synthetic' AND
+    (SELECT auth.uid()) IS DISTINCT FROM 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid);
+CREATE POLICY pilot_buckets_update_boundary ON storage.buckets
+AS RESTRICTIVE FOR UPDATE TO PUBLIC USING (id IS DISTINCT FROM 'ramosolo-scan-synthetic' AND
+    (SELECT auth.uid()) IS DISTINCT FROM 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid)
+WITH CHECK (id IS DISTINCT FROM 'ramosolo-scan-synthetic' AND
+    (SELECT auth.uid()) IS DISTINCT FROM 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid);
+CREATE POLICY pilot_buckets_delete_boundary ON storage.buckets
+AS RESTRICTIVE FOR DELETE TO PUBLIC USING (id IS DISTINCT FROM 'ramosolo-scan-synthetic' AND
+    (SELECT auth.uid()) IS DISTINCT FROM 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid);
+CREATE POLICY pilot_buckets_read ON storage.buckets
+AS PERMISSIVE FOR SELECT TO authenticated USING (
+    current_user = 'authenticated'
+    AND (SELECT auth.uid()) = 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid
+    AND (SELECT auth.jwt()->>'session_id') = :'pilot_session'
+    AND (SELECT auth.jwt()->>'iss') = 'https://bxymcfepyqoxenysayoo.supabase.co/auth/v1'
+    AND (SELECT auth.jwt()->>'aud') = 'authenticated'
+    AND (SELECT auth.jwt()->>'is_anonymous') = 'false'
+    AND (SELECT auth.jwt()->>'exp')::bigint >= :'pilot_until'::bigint
+    AND extract(epoch FROM statement_timestamp()) >= :'pilot_start'::bigint
+    AND extract(epoch FROM statement_timestamp()) < :'pilot_until'::bigint
+    AND id = 'ramosolo-scan-synthetic' AND name = id AND public IS FALSE
+    AND file_size_limit = 2097152 AND allowed_mime_types = ARRAY['application/pdf']::text[]
+    AND storage.allow_only_operation('storage.bucket.get')
+);
+
+-- Deny extra rows even if another permissive policy is later added.
+CREATE POLICY pilot_objects_read_boundary ON storage.objects
+AS RESTRICTIVE FOR SELECT TO PUBLIC USING (
+  (bucket_id IS DISTINCT FROM 'ramosolo-scan-synthetic' AND
+    (SELECT auth.uid()) IS DISTINCT FROM 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid)
+  OR (current_user = 'authenticated'
+    AND (SELECT auth.uid()) = 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid
+    AND (SELECT auth.jwt()->>'session_id') = :'pilot_session'
+    AND (SELECT auth.jwt()->>'iss') = 'https://bxymcfepyqoxenysayoo.supabase.co/auth/v1'
+    AND (SELECT auth.jwt()->>'aud') = 'authenticated'
+    AND (SELECT auth.jwt()->>'is_anonymous') = 'false'
+    AND (SELECT auth.jwt()->>'exp')::bigint >= :'pilot_until'::bigint
+    AND extract(epoch FROM statement_timestamp()) >= :'pilot_start'::bigint
+    AND extract(epoch FROM statement_timestamp()) < :'pilot_until'::bigint
+    AND bucket_id = 'ramosolo-scan-synthetic' AND name = 'quarantine/528e20e30856d0cf09f45359851a0ad5'
+    AND metadata->>'size' = '5012' AND metadata->>'mimetype' = 'application/pdf'
+    AND storage.allow_only_operation('storage.object.get_authenticated'))
+);
+CREATE POLICY pilot_objects_insert_boundary ON storage.objects
+AS RESTRICTIVE FOR INSERT TO PUBLIC WITH CHECK (bucket_id IS DISTINCT FROM 'ramosolo-scan-synthetic' AND
+    (SELECT auth.uid()) IS DISTINCT FROM 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid);
+CREATE POLICY pilot_objects_update_boundary ON storage.objects
+AS RESTRICTIVE FOR UPDATE TO PUBLIC USING (bucket_id IS DISTINCT FROM 'ramosolo-scan-synthetic' AND
+    (SELECT auth.uid()) IS DISTINCT FROM 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid)
+WITH CHECK (bucket_id IS DISTINCT FROM 'ramosolo-scan-synthetic' AND
+    (SELECT auth.uid()) IS DISTINCT FROM 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid);
+CREATE POLICY pilot_objects_delete_boundary ON storage.objects
+AS RESTRICTIVE FOR DELETE TO PUBLIC USING (bucket_id IS DISTINCT FROM 'ramosolo-scan-synthetic' AND
+    (SELECT auth.uid()) IS DISTINCT FROM 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid);
+CREATE POLICY pilot_objects_read ON storage.objects
+AS PERMISSIVE FOR SELECT TO authenticated USING (
+    current_user = 'authenticated'
+    AND (SELECT auth.uid()) = 'fa672a13-34cd-4bcf-916c-8cdea0c6d6b2'::uuid
+    AND (SELECT auth.jwt()->>'session_id') = :'pilot_session'
+    AND (SELECT auth.jwt()->>'iss') = 'https://bxymcfepyqoxenysayoo.supabase.co/auth/v1'
+    AND (SELECT auth.jwt()->>'aud') = 'authenticated'
+    AND (SELECT auth.jwt()->>'is_anonymous') = 'false'
+    AND (SELECT auth.jwt()->>'exp')::bigint >= :'pilot_until'::bigint
+    AND extract(epoch FROM statement_timestamp()) >= :'pilot_start'::bigint
+    AND extract(epoch FROM statement_timestamp()) < :'pilot_until'::bigint
+    AND bucket_id = 'ramosolo-scan-synthetic' AND name = 'quarantine/528e20e30856d0cf09f45359851a0ad5'
+    AND metadata->>'size' = '5012' AND metadata->>'mimetype' = 'application/pdf'
+    AND storage.allow_only_operation('storage.object.get_authenticated')
+);
+COMMIT;
+\unset pilot_session
+\unset pilot_until

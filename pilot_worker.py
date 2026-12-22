@@ -2,6 +2,7 @@
 from hashlib import sha256
 from tempfile import TemporaryFile
 import time
+import re
 
 from cryptography.fernet import Fernet
 
@@ -16,6 +17,9 @@ class PilotWorker:
         self.signatures = signatures
         self.scan = scan
         self.clock = clock
+        # Staging tokens bind their absolute deadline into the stored digest.
+        match = re.fullmatch(r'([0-9]{10})\.[A-Za-z0-9_-]{32}', token)
+        self.deadline = int(match[1]) if match else None
         self.adapter = None
         self.delay = 60
         self.stopped = False
@@ -27,15 +31,29 @@ class PilotWorker:
         worker.adapter = adapter
         return worker
 
+    def available(self, reserve):
+        if self.deadline is not None and self.clock() + reserve >= self.deadline:
+            self.stopped = True
+        return not self.stopped
+
     def call(self, action, body):
+        if not self.available(30):
+            raise TimeoutError('Worker window closed')
         response = self.post('/_pilot/scan/' + action, json=body, headers=self.headers)
+        if not self.available(0):
+            raise TimeoutError('Worker window closed')
         if response.status_code in (401, 403):
             self.stopped = True
         return response
 
     def once(self):
+        # Two 180s pipe waits and five HTTP calls of up to 30s each.
+        if not self.available(510):
+            return False
         stamp = self.signatures()
         if type(stamp) is not int or not 0 <= self.clock() - stamp <= 86400:
+            return False
+        if not self.available(330):
             return False
         claim = self.call('claim', {})
         if claim.status_code != 200:
@@ -54,6 +72,8 @@ class PilotWorker:
             with TemporaryFile(dir=self.spool) as temp:
                 temp.write(cipher.encrypt(data))
                 temp.seek(0)
+                if not self.available(240):
+                    return False
                 verdict = self.scan(cipher.decrypt(temp.read()))
             if verdict not in ('clean', 'blocked'):
                 verdict = 'error'
@@ -74,7 +94,7 @@ class PilotWorker:
     def run(self, polls=6, sleep=time.sleep):
         # One bounded session per explicit start. No timer that wakes the laptop.
         for index in range(min(6, polls)):
-            if self.stopped:
+            if not self.available(510 + (self.delay if index else 0)):
                 break
             if index:
                 sleep(self.delay)

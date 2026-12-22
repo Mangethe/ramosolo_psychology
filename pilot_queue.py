@@ -116,8 +116,8 @@ def approved_documents():
     stage = current_app.extensions.get('staging_scan')
     if stage:
         return (Document.institution_id == stage.institution, Document.mime == 'application/pdf',
-                Document.storage_key.startswith(stage.prefix),
-                Document.checksum.in_(stage.hashes))
+                Document.storage_key == stage.object_key, Document.byte_size == stage.size,
+                Document.checksum == stage.checksum)
     return (Document.checksum.in_(current_app.extensions['pilot_hashes']),)
 
 
@@ -171,6 +171,12 @@ def retry(job, at):
         job.ready = at + timedelta(seconds=BACKOFF[job.attempts - 1])
 
 
+def lease_deadline(at):
+    if current_app.extensions.get('staging_scan'):
+        return min(at + LEASE, datetime(1970, 1, 1) + timedelta(seconds=g.worker_expiry))
+    return at + LEASE
+
+
 def claim(worker, at):
     jobs = scoped_jobs(worker.institution).where(*approved_documents())
     expired = jobs.where(Job.state == 'leased', Job.expires <= at).order_by(Job.expires).limit(64)
@@ -189,7 +195,7 @@ def claim(worker, at):
     job.attempts += 1
     job.lease = secrets.token_urlsafe(32)
     job.ready = at  # Fixed start for the renewal cap until retry schedules a new attempt.
-    job.expires = at + LEASE
+    job.expires = lease_deadline(at)
     job.fetched = False
     job.signatures = None
     doc = db.session.scalar(select(Document).where(Document.id == job.document, *eligible(worker.institution)))
@@ -258,7 +264,7 @@ def process(worker, action, body):
         at = clock()
         if job.expires <= at:
             abort(409)
-        renewed = min(at + LEASE, job.ready + 2 * LEASE)
+        renewed = min(lease_deadline(at), job.ready + 2 * LEASE)
         if renewed <= at:
             abort(409)
         job.expires = renewed

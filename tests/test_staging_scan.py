@@ -28,8 +28,15 @@ BASE = 'https://' + STAGING_HOST
 @pytest.fixture
 def approved(staging_settings, monkeypatch):
     from base64 import urlsafe_b64encode
-    reader = '00000000-0000-0000-0000-000000000001'
-    claims = dict(role='authenticated', sub=reader, exp=START + 600,
+    reader = stage.READER
+    monkeypatch.setattr(stage, 'ACTIVATION_APPROVED', True)
+    monkeypatch.setattr(stage, 'CHECKSUM', CHECKSUM)
+    monkeypatch.setattr(stage.Run, 'checksum', CHECKSUM)
+    monkeypatch.setattr(stage.Run, 'size', len(DATA))
+    monkeypatch.setattr(stage.http.client, 'HTTPSConnection', FakeConnection)
+    session = '00000000-0000-4000-8000-000000000001'
+    claims = dict(role='authenticated', sub=reader, session_id=session, aud='authenticated',
+                  is_anonymous=False, exp=START + 600,
                   iss=f'https://{stage.PROJECT}.supabase.co/auth/v1')
     payload = urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')
     values = {
@@ -42,7 +49,7 @@ def approved(staging_settings, monkeypatch):
         'STAGING_SCAN_ENABLED': '1', 'STAGING_SCAN_INSTITUTION': '1',
         'STAGING_SCAN_WORKER_ID': '1', 'STAGING_SCAN_HASHES': CHECKSUM,
         'STAGING_SCAN_START': str(START), 'STAGING_SCAN_END': str(START + 600),
-        'STAGING_SCAN_RUN': 'a' * 16, 'STAGING_SCAN_READER_ID': reader,
+        'STAGING_SCAN_SESSION_ID': session, 'STAGING_SCAN_READER_ID': reader,
         'STAGING_SCAN_READER_JWT': 'fake.' + payload + '.test',
         'STAGING_SCAN_PUBLISHABLE_KEY': 'sb_publishable_test',
     }
@@ -96,7 +103,7 @@ def simulated(env, approved, monkeypatch):
     worker = queue.Worker(institution=1, digest=sha256(TOKEN.encode()).hexdigest())
     doc = queue.Document(patient_id=patients[0].id, institution_id=1, uploader_id=users['dr'].id,
                          category='prescription', title='Synthetic', document_date=clock[0].date(),
-                         series='b' * 32, version=1, storage_key=run.prefix + 'c' * 32,
+                         series='b' * 32, version=1, storage_key=run.object_key,
                          mime='application/pdf', byte_size=len(DATA), checksum=CHECKSUM,
                          storage_status='stored')
     db.session.add_all([worker, doc])
@@ -107,8 +114,6 @@ def simulated(env, approved, monkeypatch):
     def post(action='claim', body=None, token=TOKEN, base=BASE, **headers):
         return client.post('/_pilot/scan/' + action, base_url=base, json=body or {},
                            headers={'Authorization': 'Bearer ' + token, **headers})
-    monkeypatch.setattr(stage, 'storage_get', lambda path, size:
-                        b'{"id":"ramosolo-scan-synthetic","public":false}' if path.startswith('/bucket/') else DATA)
     return post, worker, doc, clock
 
 
@@ -246,3 +251,130 @@ def test_private_object_integrity(simulated, monkeypatch):
     doc.checksum = 'b' * 64
     db.session.commit()
     assert post('fetch', job).status_code == 409
+
+
+USER = dict(id=stage.READER, aud='authenticated', role='authenticated', is_anonymous=False)
+META = dict(id=stage.BUCKET, name=stage.BUCKET, public=False, file_size_limit=2097152,
+            allowed_mime_types=['application/pdf'])
+AUTH = '/auth/v1/user'
+BUCKET = '/storage/v1/bucket/' + stage.BUCKET
+OBJECT = '/storage/v1/object/authenticated/' + stage.BUCKET + '/' + stage.OBJECT
+
+
+class FakeConnection:
+    status = 200
+
+    def __init__(self, host, timeout, context):
+        assert host == stage.PROJECT + '.supabase.co' and 0 < timeout <= 8
+        assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+
+    def request(self, method, path, headers):
+        assert method == 'GET'
+        self.path = path
+
+    def getresponse(self):
+        return self
+
+    def read(self, limit):
+        return {AUTH: json.dumps(USER).encode(), BUCKET: json.dumps(META).encode(),
+                OBJECT: DATA}[self.path][:limit]
+
+    def close(self):
+        pass
+
+
+def test_review_build_locked():
+    assert stage.ACTIVATION_APPROVED is False
+    assert stage.Run.size == 5012 and stage.Run.checksum == stage.CHECKSUM
+    assert stage.OBJECT == 'quarantine/' + stage.CHECKSUM[:32]
+
+
+@pytest.mark.parametrize('key,value', [
+    ('END', START + 601), ('START', START - 301),
+    ('SESSION_ID', '00000000-0000-4000-8000-000000000002'),
+    ('HASHES', 'a' * 64), ('READER_JWT', 'fake.broken.test'),
+])
+def test_reader_bounds(approved, monkeypatch, key, value):
+    monkeypatch.setenv('STAGING_SCAN_' + key, str(value))
+    with pytest.raises(RuntimeError):
+        create_app()
+
+
+def test_separate_headers_and_worker_boundary(simulated, approved, monkeypatch, caplog):
+    calls = []
+    original = FakeConnection.request
+
+    def record(self, method, path, headers):
+        assert headers == {'apikey': approved['STAGING_SCAN_PUBLISHABLE_KEY'],
+                           'Authorization': 'Bearer ' + approved['STAGING_SCAN_READER_JWT']}
+        calls.append(path)
+        original(self, method, path, headers)
+
+    monkeypatch.setattr(FakeConnection, 'request', record)
+    post, _, doc, _ = simulated
+    job = post().get_json()
+    assert set(job) == stage.BINDING
+    assert db.session.get(queue.Job, doc.id).expires == stage.EPOCH + timedelta(seconds=START + 300)
+    response = post('fetch', job)
+    assert response.data == DATA
+    assert calls == [AUTH, AUTH, AUTH, BUCKET, OBJECT, AUTH]
+    visible = str(job) + str(response.headers) + caplog.text
+    for secret in (stage.PROJECT, stage.OBJECT, approved['STAGING_SCAN_PUBLISHABLE_KEY'],
+                   approved['STAGING_SCAN_READER_JWT']):
+        assert secret not in visible
+
+
+@pytest.mark.parametrize('path,status', [(AUTH, 401), (AUTH, 302), (BUCKET, 307),
+                                         (OBJECT, 308), (OBJECT, 403), (AUTH, 503)])
+def test_denied_without_retry(simulated, monkeypatch, path, status):
+    post, _, doc, _ = simulated
+    job = post().get_json()
+    calls = []
+
+    def reply(self):
+        calls.append(self.path)
+        if self.path == path:
+            self.status = status
+        return self
+
+    monkeypatch.setattr(FakeConnection, 'getresponse', reply)
+    result = post('fetch', job)
+    assert result.status_code in (401, 409, 503) and not result.data
+    assert calls == [AUTH, BUCKET, OBJECT][:1 + [AUTH, BUCKET, OBJECT].index(path)]
+    assert not db.session.get(queue.Job, doc.id).fetched
+
+
+@pytest.mark.parametrize('changes', [dict(id='other'), dict(role='service_role'),
+                                     dict(aud='other'), dict(is_anonymous=True)])
+def test_untrusted_identity(simulated, monkeypatch, changes):
+    monkeypatch.setattr(FakeConnection, 'read', lambda *_: json.dumps(dict(USER, **changes)))
+    assert simulated[0]().status_code == 401
+
+
+def test_session_revoked_during_fetch(simulated, monkeypatch):
+    post, _, doc, _ = simulated
+    job = post().get_json()
+    original = FakeConnection.read
+
+    def revoke(self, limit):
+        if self.path == OBJECT:
+            monkeypatch.setattr(FakeConnection, 'status', 401)
+        return original(self, limit)
+
+    monkeypatch.setattr(FakeConnection, 'read', revoke)
+    result = post('fetch', job)
+    assert result.status_code == 401 and not result.data
+    assert not db.session.get(queue.Job, doc.id).fetched
+
+
+def test_wrong_object_never_claimed(simulated):
+    post, _, doc, _ = simulated
+    doc.storage_key = 'quarantine/' + 'c' * 32
+    db.session.commit()
+    assert post().status_code == 204
+
+
+def test_laptop_budget(tmp_path):
+    from pilot_worker import PilotWorker
+    worker = PilotWorker(None, TOKEN, tmp_path, None, None, clock=lambda: START)
+    assert worker.once() is False and worker.stopped
