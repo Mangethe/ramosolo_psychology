@@ -53,19 +53,19 @@ public static class RamosoloStorageCredentialManager {
 function New-StagingProductionService {
     param([scriptblock]$ProtectedOwnerCredentialProvider = { Get-StagingOwnerStorageCredential },
           [Parameter(Mandatory)][string]$BindingManifest,
-          [Parameter(Mandatory)][string]$ArtifactManifest)
-    $adapterPath=Join-Path $PSScriptRoot 'staging_service_adapter.py'
+          [Parameter(Mandatory)][string]$ArtifactManifest,
+          [string]$BridgeScriptPath)
+    $adapterPath=if($BridgeScriptPath){(Resolve-Path -LiteralPath $BridgeScriptPath -ErrorAction Stop).Path}else{Join-Path $PSScriptRoot 'staging_service_adapter.py'}
     if(!(Test-Path -LiteralPath $adapterPath -PathType Leaf)){throw 'staging_service_adapter_missing'}
     $provider=$ProtectedOwnerCredentialProvider
     $binding=$BindingManifest
     $artifacts=$ArtifactManifest
     return {
         param($Operation,$Request)
-        try{
-            $credential=& $provider
-            $key=ConvertTo-StagingCredentialText -Credential $credential
-            if(!$key.StartsWith('sb_secret_', [StringComparison]::Ordinal) -or $key.Length -le 10){throw 'invalid_owner_key'}
-        }catch{throw 'protected_owner_storage_key_unavailable_or_wrong_type'}
+        try{$credential=& $provider}catch{throw 'protected_owner_provider_failed'}
+        try{$key=ConvertTo-StagingCredentialText -Credential $credential}catch{$credential=$null;throw 'protected_owner_credential_return_type_mismatch'}
+        $credential=$null
+        if(!$key.StartsWith('sb_secret_', [StringComparison]::Ordinal) -or $key.Length -le 10){$key=$null;throw 'owner_storage_key_type_mismatch'}
         $envelope=[ordered]@{operation=$Operation;request=$Request;binding_manifest=$binding;artifact_manifest=$artifacts;storage_key=$key}
         $json=$envelope|ConvertTo-Json -Depth 14 -Compress
         $start=[Diagnostics.ProcessStartInfo]::new()

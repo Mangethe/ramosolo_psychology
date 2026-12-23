@@ -232,6 +232,53 @@ function New-StagingMockService {{
     assert all(row['status'] == 'deleted' for row in manifest['resources'])
 
 
+def test_operator_entrypoint_serializes_owner_key_only_to_mock_bridge_stdin(tmp_path):
+    fixture, policy, artifacts, backup_root, backup_manifest, binding, _, _ = setup_operator_mock_case(tmp_path, conflict=False)
+    bridge = tmp_path / 'mock_bridge.py'
+    report = tmp_path / 'bridge_report.json'
+    bridge.write_text(f"""
+import json, os, sys
+envelope=json.loads(sys.stdin.readline())
+key=envelope.pop('storage_key')
+report={{'operation': envelope.get('operation'), 'credential_category': 'secret_api_key' if key.startswith('sb_secret_') else 'mismatch',
+        'fields': sorted([*envelope.keys(), 'storage_key']), 'credential_in_args': key in sys.argv,
+        'credential_in_environment': any(key in value for value in os.environ.values()),
+        'project': envelope.get('request', {{}}).get('project')}}
+with open({str(report)!r}, 'w', encoding='utf-8') as stream: json.dump(report, stream)
+op=envelope['operation']; request=envelope['request']
+if op == 'InspectTarget': result={{'project': request['project'], 'dispatch_active': False, 'conflicts': []}}
+elif op == 'CreateResource': result={{'id': request['kind']+'-bridge-test', 'kind': request['kind'], 'project': request['project'], 'run_id': request['run_id'], 'expected_state': request['expected_state']}}
+else: raise SystemExit(9)
+print(json.dumps({{'ok': True, 'result': result}}, separators=(',', ':')))
+""")
+    mock = tmp_path / 'bridge_factory.ps1'
+    mock.write_text(f"""
+function New-StagingMockService {{
+  $provider = {{ Get-StagingOwnerStorageCredential -CredentialReader {{ param($target) if($target -cne 'Ramosolo/staging/bxymcfepyqoxenysayoo/storage-owner'){{throw 'target_mismatch'}}; 'sb_secret_test' }} }}
+  New-StagingProductionService -ProtectedOwnerCredentialProvider $provider -BindingManifest '{binding.as_posix()}' -ArtifactManifest '{artifacts.as_posix()}' -BridgeScriptPath '{bridge.as_posix()}'
+}}
+""")
+    run_manifest = tmp_path / 'bridge-run.json'
+    command = ['pwsh', '-NoProfile', '-File', str(tmp_path / 'operator.ps1'), '-Action', 'prepare',
+               '-Fixture', str(fixture), '-Policy', str(policy), '-ArtifactManifest', str(artifacts),
+               '-BackupRoot', str(backup_root), '-BackupManifest', str(backup_manifest),
+               '-BindingManifest', str(binding), '-RunManifestPath', str(run_manifest),
+               '-OperatorConfirmedVeraCryptMounted', '-OperatorConfirmedStagingTarget',
+               '-OperatorConfirmedSingleDocumentRehearsal', '-UseMockService', '-MockServiceScript', str(mock)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads(run_manifest.read_text())
+    assert manifest['status'] == 'prepared'
+    assert [row['kind'] for row in manifest['resources']] == ['bucket', 'object', 'document', 'job', 'worker']
+    bridge_result = json.loads(report.read_text())
+    assert bridge_result == {
+        'operation': 'CreateResource', 'credential_category': 'secret_api_key',
+        'fields': ['artifact_manifest', 'binding_manifest', 'operation', 'request', 'storage_key'],
+        'credential_in_args': False, 'credential_in_environment': False, 'project': 'bxymcfepyqoxenysayoo',
+    }
+    assert 'sb_secret_test' not in result.stdout + result.stderr
+
+
 def test_storage_owner_credential_provider_uses_exact_target_and_validates_type(tmp_path):
     helper = tmp_path / 'provider.ps1'
     helper.write_text(f"""

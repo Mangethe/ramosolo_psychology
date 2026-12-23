@@ -56,7 +56,15 @@ function Invoke-StagingService {
 function Test-StagingStateIncludes {
     param([Parameter(Mandatory)]$Expected,[Parameter(Mandatory)]$Actual)
     foreach($name in $Expected.Keys){
-        if(!$Actual.Contains($name) -or (ConvertTo-Json -Compress -Depth 8 $Actual[$name]) -ne (ConvertTo-Json -Compress -Depth 8 $Expected[$name])){return $false}
+        if($Actual -is [System.Collections.IDictionary]){
+            if(!$Actual.Contains($name)){return $false}
+            $value=$Actual[$name]
+        }else{
+            $property=$Actual.PSObject.Properties[[string]$name]
+            if($null -eq $property){return $false}
+            $value=$property.Value
+        }
+        if((ConvertTo-Json -Compress -Depth 8 $value) -ne (ConvertTo-Json -Compress -Depth 8 $Expected[$name])){return $false}
     }
     return $true
 }
@@ -100,7 +108,18 @@ function Invoke-StagingPrepare {
         if($resource.kind -eq 'worker'){$resource.expected_state.job_id=(@($manifest.resources|Where-Object{$_.kind -eq 'job'})[0].id)}
         $request=[ordered]@{project=$script:StagingProject;run_id=$runId;kind=$resource.kind;expected_state=$resource.expected_state;backup_manifest=$BackupManifest;created_resources=@($manifest.resources)}
         $created=Invoke-StagingService $Service 'CreateResource' $request
-        if($created -is [System.Collections.IDictionary] -and $created.Contains('created') -and !$created.created -and $created.no_mutation -eq $true){
+        if($created -is [System.Collections.IDictionary]){
+            $hasCreationMarkers=$created.Contains('created') -and $created.Contains('no_mutation')
+            $wasCreated=if($hasCreationMarkers){$created['created']}else{$true}
+            $noMutation=if($hasCreationMarkers){$created['no_mutation']}else{$false}
+        }else{
+            $createdMarker=$created.PSObject.Properties['created']
+            $noMutationMarker=$created.PSObject.Properties['no_mutation']
+            $hasCreationMarkers=$null -ne $createdMarker -and $null -ne $noMutationMarker
+            $wasCreated=if($hasCreationMarkers){$createdMarker.Value}else{$true}
+            $noMutation=if($hasCreationMarkers){$noMutationMarker.Value}else{$false}
+        }
+        if($hasCreationMarkers -and !$wasCreated -and $noMutation -eq $true){
             $manifest.pending_kind=$null
             $manifest.status='partial'
             Save-StagingRunManifest -Path $RunManifestPath -Manifest $manifest
