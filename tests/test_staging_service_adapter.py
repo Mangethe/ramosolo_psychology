@@ -41,7 +41,7 @@ class FakeDatabase:
 
 def make_adapter(http, db=None, *, binding=None):
     return service.StagingServiceAdapter(
-        credential_provider=lambda: 'synthetic-test-key',
+        credential_provider=lambda: 'sb_secret_x',
         binding=binding or {'project': service.PROJECT, 'synthetic': True,
                             'institution_id': 11, 'patient_id': 12, 'patient_institution_id': 11,
                             'uploader_id': 13, 'uploader_institution_id': 11},
@@ -114,8 +114,48 @@ def test_bucket_create_constructs_pinned_private_pdf_only_request():
     assert method == 'POST' and url == service.BASE_URL + '/bucket/'
     assert kwargs['json'] == {'id': service.BUCKET, 'name': service.BUCKET, 'public': False,
                               'file_size_limit': 2097152, 'allowed_mime_types': ['application/pdf']}
-    assert kwargs['headers']['Authorization'] == 'Bearer synthetic-test-key'
+    assert kwargs['headers'] == {'apikey': 'sb_secret_x', 'Accept': 'application/json', 'Content-Type': 'application/json'}
     assert kwargs['allow_redirects'] is False and kwargs['timeout'] == (3.05, 8)
+
+
+@pytest.mark.parametrize('key', ['sb_publishable_synthetic-test', 'eyJ.synthetic.legacy'])
+def test_owner_storage_callback_rejects_non_secret_keys_before_http(key):
+    calls = []
+    adapter = service.StagingServiceAdapter(
+        credential_provider=lambda: key,
+        binding={'project': service.PROJECT, 'synthetic': True,
+                 'institution_id': 11, 'patient_id': 12, 'patient_institution_id': 11,
+                 'uploader_id': 13, 'uploader_institution_id': 11},
+        http_request=lambda *a, **k: calls.append((a, k)), database=FakeDatabase())
+    with pytest.raises(service.AdapterError, match='owner_storage_secret_key_required'):
+        adapter._headers()
+    assert calls == []
+
+
+def test_owner_storage_callback_reports_absence_without_leaking_provider_error():
+    adapter = service.StagingServiceAdapter(
+        credential_provider=lambda: (_ for _ in ()).throw(RuntimeError('secret-sentinel-DO-NOT-PRINT')),
+        binding={'project': service.PROJECT, 'synthetic': True,
+                 'institution_id': 11, 'patient_id': 12, 'patient_institution_id': 11,
+                 'uploader_id': 13, 'uploader_institution_id': 11},
+        http_request=lambda *a, **k: pytest.fail('HTTP must not run'), database=FakeDatabase())
+    with pytest.raises(service.AdapterError, match='protected_credential_unavailable') as exc:
+        adapter._headers()
+    assert 'secret-sentinel' not in str(exc.value)
+
+
+def test_owner_secret_key_headers_are_apikey_only_and_project_pinned():
+    seen = []
+    def http(method, url, **kwargs):
+        seen.append((url, kwargs['headers']))
+        return Response(200, {'name': service.BUCKET})
+    adapter = make_adapter(http)
+    with pytest.raises(service.AdapterError, match='service_wrong_target'):
+        adapter('InspectTarget', {'project': 'practice-project', 'run_id': '12345678-1234-1234-1234-123456789012'})
+    assert not seen
+    headers = adapter._headers()
+    assert headers == {'apikey': 'sb_secret_x', 'Accept': 'application/json'}
+    assert 'Authorization' not in headers
 
 
 def test_object_upload_is_create_only_and_marks_run_for_timeout_reconciliation(tmp_path, monkeypatch):

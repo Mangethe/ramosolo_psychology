@@ -161,10 +161,18 @@ class StagingServiceAdapter:
         raise AdapterError('service_operation_not_supported')
 
     def _headers(self, *, json_body: bool = False) -> dict[str, str]:
-        key = self._credential_provider()
+        try:
+            key = self._credential_provider()
+        except Exception:
+            raise AdapterError('protected_credential_unavailable') from None
         if not isinstance(key, str) or not key:
             raise AdapterError('protected_credential_unavailable')
-        headers = {'apikey': key, 'Authorization': f'Bearer {key}', 'Accept': 'application/json'}
+        if not key.startswith('sb_secret_') or len(key) <= len('sb_secret_'):
+            raise AdapterError('owner_storage_secret_key_required')
+        # Modern Supabase publishable/secret API keys are not JWTs. Send the
+        # service key only as the API key; Authorization is reserved for a
+        # user access token (or legacy JWT service_role key).
+        headers = {'apikey': key, 'Accept': 'application/json'}
         if json_body:
             headers['Content-Type'] = 'application/json'
         return headers

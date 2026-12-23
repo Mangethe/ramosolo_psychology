@@ -10,8 +10,48 @@ function ConvertTo-StagingCredentialText {
     throw 'protected_credential_unavailable'
 }
 
+function Get-StagingOwnerStorageCredential {
+    param([scriptblock]$CredentialReader)
+    $target='Ramosolo/staging/bxymcfepyqoxenysayoo/storage-owner'
+    if($CredentialReader){
+        try{$value=& $CredentialReader $target}catch{throw 'protected_owner_storage_key_unavailable'}
+    }else{
+        if(-not ('RamosoloStorageCredentialManager' -as [type])){
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class RamosoloStorageCredentialManager {
+    [StructLayout(LayoutKind.Sequential)] struct CREDENTIAL {
+        public UInt32 Flags, Type; public IntPtr TargetName, Comment; public Int64 LastWritten;
+        public UInt32 CredentialBlobSize; public IntPtr CredentialBlob; public UInt32 Persist, AttributeCount;
+        public IntPtr Attributes, TargetAlias, UserName;
+    }
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool CredReadW(string target, UInt32 type, UInt32 flags, out IntPtr credential);
+    [DllImport("advapi32.dll")] static extern void CredFree(IntPtr credential);
+    public static string Read(string target) {
+        IntPtr pointer;
+        if (!CredReadW(target, 1, 0, out pointer)) return null;
+        try {
+            var item=(CREDENTIAL)Marshal.PtrToStructure(pointer, typeof(CREDENTIAL));
+            if (item.CredentialBlobSize == 0 || item.CredentialBlobSize > 8192 || item.CredentialBlobSize % 2 != 0) return null;
+            return Marshal.PtrToStringUni(item.CredentialBlob, (int)item.CredentialBlobSize / 2);
+        } finally { CredFree(pointer); }
+    }
+}
+'@
+        }
+        try{$value=[RamosoloStorageCredentialManager]::Read($target)}catch{throw 'protected_owner_storage_key_unavailable'}
+    }
+    if($value -isnot [string] -or !$value.StartsWith('sb_secret_', [StringComparison]::Ordinal) -or $value.Length -le 10){
+        $value=$null
+        throw 'owner_storage_secret_key_required'
+    }
+    return $value
+}
+
 function New-StagingProductionService {
-    param([Parameter(Mandatory)][scriptblock]$ProtectedOwnerCredentialProvider,
+    param([scriptblock]$ProtectedOwnerCredentialProvider = { Get-StagingOwnerStorageCredential },
           [Parameter(Mandatory)][string]$BindingManifest,
           [Parameter(Mandatory)][string]$ArtifactManifest)
     $adapterPath=Join-Path $PSScriptRoot 'staging_service_adapter.py'
@@ -21,8 +61,11 @@ function New-StagingProductionService {
     $artifacts=$ArtifactManifest
     return {
         param($Operation,$Request)
-        $credential=& $provider
-        $key=ConvertTo-StagingCredentialText -Credential $credential
+        try{
+            $credential=& $provider
+            $key=ConvertTo-StagingCredentialText -Credential $credential
+            if(!$key.StartsWith('sb_secret_', [StringComparison]::Ordinal) -or $key.Length -le 10){throw 'invalid_owner_key'}
+        }catch{throw 'protected_owner_storage_key_unavailable_or_wrong_type'}
         $envelope=[ordered]@{operation=$Operation;request=$Request;binding_manifest=$binding;artifact_manifest=$artifacts;storage_key=$key}
         $json=$envelope|ConvertTo-Json -Depth 14 -Compress
         $start=[Diagnostics.ProcessStartInfo]::new()

@@ -120,6 +120,37 @@ def test_operator_keeps_hosted_actions_locked(tmp_path, action, error):
     assert not target.exists()
 
 
+def test_storage_owner_credential_provider_uses_exact_target_and_validates_type(tmp_path):
+    helper = tmp_path / 'provider.ps1'
+    helper.write_text(f"""
+. '{SERVICE_ADAPTER_PS.as_posix()}'
+$script:seen=$null
+$value=Get-StagingOwnerStorageCredential -CredentialReader {{ param($target) $script:seen=$target; 'sb_secret_x' }}
+if($script:seen -cne 'Ramosolo/staging/bxymcfepyqoxenysayoo/storage-owner' -or $value -cne 'sb_secret_x'){{exit 2}}
+foreach($bad in @($null,'','sb_publishable_fake','eyJ.legacy.jwt')){{
+  try{{ Get-StagingOwnerStorageCredential -CredentialReader {{ param($target) $bad }}; exit 3 }}catch{{ if($_.Exception.Message -ne 'owner_storage_secret_key_required'){{exit 4}} }}
+}}
+Write-Output 'provider=mocked;target=match;wrong_types=rejected'
+""")
+    result = subprocess.run(['pwsh', '-NoProfile', '-File', str(helper)], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == 'provider=mocked;target=match;wrong_types=rejected'
+
+
+def test_storage_owner_provider_errors_are_redacted(tmp_path):
+    helper = tmp_path / 'redaction.ps1'
+    helper.write_text(f"""
+. '{SERVICE_ADAPTER_PS.as_posix()}'
+try{{ Get-StagingOwnerStorageCredential -CredentialReader {{ param($target) throw 'secret-sentinel-DO-NOT-PRINT' }}; exit 2 }}catch{{
+  if($_.Exception.Message -ne 'protected_owner_storage_key_unavailable' -or $_.ToString().Contains('secret-sentinel')){{exit 3}}
+}}
+Write-Output 'provider_error=redacted'
+""")
+    result = subprocess.run(['pwsh', '-NoProfile', '-File', str(helper)], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == 'provider_error=redacted'
+
+
 def test_core_readback_failure_cleans_owned_partial(tmp_path):
     result, target, partial, _ = run_core(tmp_path, hook="-AfterCopy { param($p) Set-Content -LiteralPath (Join-Path $p 'synthetic.pdf') -Value 'corrupt' }")
     assert result.returncode != 0 and 'backup_readback_mismatch' in result.stderr
