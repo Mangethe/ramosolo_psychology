@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any, Callable, Mapping
 from urllib.parse import quote
 
@@ -29,6 +30,38 @@ DB_SERVICE = 'ramosolo_release'
 
 class AdapterError(RuntimeError):
     """Safe, fixed-category adapter failure; never contains request headers or SQL values."""
+
+    def __init__(self, code: str, *, stage: str | None = None, http_status: int | None = None,
+                 sqlstate: str | None = None, query_category: str | None = None,
+                 auth_state: str | None = None):
+        self.code = code
+        self.stage = stage
+        self.http_status = http_status if type(http_status) is int and 100 <= http_status <= 599 else None
+        self.sqlstate = sqlstate if isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate) else None
+        self.query_category = query_category if isinstance(query_category, str) and re.fullmatch(r'[a-z0-9_]{1,48}', query_category) else None
+        self.auth_state = auth_state if auth_state in {'accepted', 'rejected'} else None
+        super().__init__(code)
+
+    def diagnostic(self) -> dict[str, Any]:
+        result: dict[str, Any] = {'code': self.code}
+        if self.stage:
+            result['stage'] = self.stage
+        if self.http_status is not None:
+            result['http_status'] = self.http_status
+        if self.sqlstate:
+            result['sqlstate'] = self.sqlstate
+        if self.query_category:
+            result['query_category'] = self.query_category
+        if self.auth_state:
+            result['auth_state'] = self.auth_state
+        return result
+
+
+def _safe_sqlstate(exc: BaseException) -> str | None:
+    value = getattr(exc, 'sqlstate', None)
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9A-Z]{5}', value):
+        return None
+    return value
 
 
 class UnknownOwnership(AdapterError):
@@ -49,13 +82,17 @@ class PostgresBoundary:
             connect = psycopg.connect
         self._connect = connect
 
-    def fetch_one(self, sql: str, params: tuple[Any, ...]) -> Mapping[str, Any] | None:
-        return self._run(sql, params, fetch=True)
+    def fetch_one(self, sql: str, params: tuple[Any, ...], *,
+                  query_category: str = 'pilot_metadata_read') -> Mapping[str, Any] | None:
+        return self._run(sql, params, fetch=True, query_category=query_category)
 
-    def execute_one(self, sql: str, params: tuple[Any, ...]) -> Mapping[str, Any] | None:
-        return self._run(sql, params, fetch=True)
+    def execute_one(self, sql: str, params: tuple[Any, ...], *,
+                    query_category: str = 'pilot_metadata_write') -> Mapping[str, Any] | None:
+        return self._run(sql, params, fetch=True, query_category=query_category)
 
-    def _run(self, sql: str, params: tuple[Any, ...], *, fetch: bool) -> Mapping[str, Any] | None:
+    def _run(self, sql: str, params: tuple[Any, ...], *, fetch: bool,
+             query_category: str) -> Mapping[str, Any] | None:
+        stage = 'database_connection'
         try:
             with self._connect(
                 service=DB_SERVICE,
@@ -64,10 +101,12 @@ class PostgresBoundary:
                 connect_timeout=5,
                 options='-c lock_timeout=5000 -c statement_timeout=8000',
             ) as connection:
+                stage = 'database_transaction'
                 with connection.transaction():
                     with connection.cursor() as cursor:
                         cursor.execute("SET LOCAL lock_timeout = '5s'")
                         cursor.execute("SET LOCAL statement_timeout = '8s'")
+                        stage = 'database_query'
                         cursor.execute(sql, params)
                         if not fetch:
                             return None
@@ -79,7 +118,9 @@ class PostgresBoundary:
                         names = [column.name for column in cursor.description]
                         return dict(zip(names, row, strict=True))
         except Exception as exc:
-            raise AdapterError('database_boundary_failed') from None
+            code = 'database_connection_failed' if stage == 'database_connection' else 'database_query_failed'
+            raise AdapterError(code, stage=stage, sqlstate=_safe_sqlstate(exc),
+                               query_category=query_category) from None
 
 
 class StagingServiceAdapter:
@@ -99,28 +140,34 @@ class StagingServiceAdapter:
         database: Any | None = None,
     ):
         if binding.get('project') != PROJECT or binding.get('synthetic') is not True:
-            raise AdapterError('binding_wrong_target_or_not_synthetic')
+            raise AdapterError('binding_wrong_target_or_not_synthetic', stage='binding_validation')
         for name in ('institution_id', 'patient_id', 'uploader_id'):
             if type(binding.get(name)) is not int or binding[name] <= 0:
-                raise AdapterError('synthetic_binding_invalid')
+                raise AdapterError('synthetic_binding_invalid', stage='binding_validation')
         for name in ('patient_institution_id', 'uploader_institution_id'):
             if type(binding.get(name)) is not int or binding[name] <= 0:
-                raise AdapterError('synthetic_binding_invalid')
+                raise AdapterError('synthetic_binding_invalid', stage='binding_validation')
         if binding.get('patient_institution_id') != binding['institution_id'] or binding.get('uploader_institution_id') != binding['institution_id']:
-            raise AdapterError('synthetic_binding_cross_institution')
+            raise AdapterError('synthetic_binding_cross_institution', stage='binding_validation')
         if not callable(credential_provider):
             raise AdapterError('protected_credential_provider_required')
         self._credential_provider = credential_provider
         self._binding = dict(binding)
         self._http = http_request or requests.request
         self._db = database or PostgresBoundary()
+        self.storage_auth_state: str | None = None
 
     @classmethod
     def from_reviewed_binding(cls, *, binding_manifest: str | Path, artifact_manifest: str | Path,
                               credential_provider: Callable[[], str], http_request: Callable[..., Any] | None = None,
                               database: Any | None = None) -> 'StagingServiceAdapter':
-        binding_path = Path(binding_manifest).resolve(strict=True)
-        artifacts = json.loads(Path(artifact_manifest).read_text(encoding='utf-8'))
+        try:
+            binding_path = Path(binding_manifest).resolve(strict=True)
+            artifacts = json.loads(Path(artifact_manifest).read_text(encoding='utf-8'))
+        except (OSError, ValueError, TypeError):
+            raise AdapterError('binding_manifest_unavailable_or_invalid', stage='binding_validation') from None
+        if not isinstance(artifacts, Mapping):
+            raise AdapterError('reviewed_artifact_manifest_invalid', stage='binding_validation')
         approved_hash = None
         for entry in artifacts.get('files', []):
             try:
@@ -132,13 +179,13 @@ class StagingServiceAdapter:
                 approved_hash = expected
                 break
         if not approved_hash or hashlib.sha256(binding_path.read_bytes()).hexdigest() != approved_hash:
-            raise AdapterError('synthetic_binding_not_reviewed_or_hash_mismatch')
+            raise AdapterError('synthetic_binding_not_reviewed_or_hash_mismatch', stage='binding_validation')
         try:
             binding = json.loads(binding_path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
-            raise AdapterError('synthetic_binding_manifest_invalid') from None
-        if binding.get('schema') != 1 or binding.get('synthetic') is not True:
-            raise AdapterError('synthetic_binding_manifest_invalid')
+            raise AdapterError('synthetic_binding_manifest_invalid', stage='binding_validation') from None
+        if not isinstance(binding, Mapping) or binding.get('schema') != 1 or binding.get('synthetic') is not True:
+            raise AdapterError('synthetic_binding_manifest_invalid', stage='binding_validation')
         return cls(credential_provider=credential_provider, binding=binding,
                    http_request=http_request, database=database)
 
@@ -178,7 +225,10 @@ class StagingServiceAdapter:
         return headers
 
     def _http_call(self, method: str, path: str, *, json_body: Any = None, body: bytes | None = None,
-                   content_type: str | None = None, extra_headers: Mapping[str, str] | None = None) -> Any:
+                   content_type: str | None = None, extra_headers: Mapping[str, str] | None = None,
+                   mutation: bool | None = None) -> Any:
+        if mutation is None:
+            mutation = method in {'POST', 'DELETE', 'PUT'}
         headers = self._headers(json_body=json_body is not None)
         if content_type:
             headers['Content-Type'] = content_type
@@ -187,24 +237,35 @@ class StagingServiceAdapter:
         try:
             response = self._http(method, BASE_URL + path, headers=headers, json=json_body, data=body,
                                   timeout=(3.05, 8), allow_redirects=False)
-            if method in {'POST', 'DELETE', 'PUT'} and response.status_code >= 500:
-                raise AmbiguousMutation('storage_mutation_outcome_unknown')
+            if response.status_code in (200, 201, 204, 404):
+                self.storage_auth_state = 'accepted'
+            elif response.status_code in (401, 403):
+                self.storage_auth_state = 'rejected'
+            if mutation and response.status_code >= 500:
+                raise AmbiguousMutation('storage_mutation_outcome_unknown', stage='storage_mutation',
+                                        http_status=response.status_code)
             return response
         except AmbiguousMutation:
             raise
-        except Exception:
-            if method in {'POST', 'DELETE', 'PUT'}:
-                raise AmbiguousMutation('storage_mutation_outcome_unknown') from None
-            raise AdapterError('storage_api_request_failed') from None
+        except Exception as exc:
+            status = getattr(getattr(exc, 'response', None), 'status_code', None)
+            if mutation:
+                raise AmbiguousMutation('storage_mutation_outcome_unknown', stage='storage_mutation',
+                                        http_status=status) from None
+            raise AdapterError('storage_connection_failed', stage='storage_connection',
+                               http_status=status) from None
 
     @staticmethod
     def _json(response: Any, expected: tuple[int, ...]) -> Any:
         if response.status_code not in expected:
-            raise AdapterError('storage_api_unexpected_status')
+            raise AdapterError('storage_api_unexpected_status', stage='storage_http',
+                               http_status=response.status_code,
+                               auth_state='rejected' if response.status_code in (401, 403) else None)
         try:
             return response.json() if response.content else {}
         except Exception:
-            raise AdapterError('storage_api_invalid_response') from None
+            raise AdapterError('storage_api_invalid_response', stage='storage_response_validation',
+                               http_status=response.status_code) from None
 
     def _get_bucket(self) -> Mapping[str, Any] | None:
         path = '/bucket/' + quote(BUCKET, safe='')
@@ -213,7 +274,8 @@ class StagingServiceAdapter:
             return None
         data = self._json(response, (200,))
         if not isinstance(data, Mapping):
-            raise AdapterError('storage_bucket_response_invalid')
+            raise AdapterError('storage_bucket_response_invalid', stage='storage_response_validation',
+                               http_status=response.status_code)
         return data
 
     def _object_info(self) -> Mapping[str, Any] | None:
@@ -223,16 +285,21 @@ class StagingServiceAdapter:
             return None
         data = self._json(response, (200,))
         if not isinstance(data, Mapping):
-            raise AdapterError('storage_object_response_invalid')
+            raise AdapterError('storage_object_response_invalid', stage='storage_response_validation',
+                               http_status=response.status_code)
         return data
 
-    def _db_one(self, sql: str, params: tuple[Any, ...]) -> Mapping[str, Any] | None:
+    def _db_one(self, sql: str, params: tuple[Any, ...], *,
+                query_category: str = 'pilot_metadata_read') -> Mapping[str, Any] | None:
         try:
+            if isinstance(self._db, PostgresBoundary):
+                return self._db.fetch_one(sql, params, query_category=query_category)
             return self._db.fetch_one(sql, params)
         except AdapterError:
             raise
-        except Exception:
-            raise AdapterError('database_boundary_failed') from None
+        except Exception as exc:
+            raise AdapterError('database_query_failed', stage='database_query',
+                               sqlstate=_safe_sqlstate(exc), query_category=query_category) from None
 
     def _db_insert(self, sql: str, params: tuple[Any, ...]) -> Mapping[str, Any] | None:
         try:
@@ -245,7 +312,7 @@ class StagingServiceAdapter:
         object_present = False
         if bucket is not None:
             listing = self._http_call('POST', '/object/list/' + quote(BUCKET, safe=''),
-                                      json_body={'prefix': 'quarantine', 'limit': 2, 'offset': 0})
+                                      json_body={'prefix': 'quarantine', 'limit': 2, 'offset': 0}, mutation=False)
             entries = self._json(listing, (200,))
             object_present = any(item.get('name') == OBJECT_KEY.split('/', 1)[1] for item in entries)
         series = run_id.replace('-', '')
@@ -255,7 +322,7 @@ class StagingServiceAdapter:
             "to_regclass('ramosolo.pilot_workers') IS NOT NULL AS workers_ready, "
             "EXISTS (SELECT 1 FROM ramosolo.pilot_jobs WHERE state = 'leased') AS dispatch_active, "
             "EXISTS (SELECT 1 FROM ramosolo.patient_documents WHERE series = %s OR storage_key = %s) AS document_conflict",
-            (series, OBJECT_KEY),
+            (series, OBJECT_KEY), query_category='inspect_target_state',
         )
         if not row or row.get('database_name') != 'postgres' or row.get('role_name') != 'postgres':
             raise AdapterError('database_target_or_owner_mismatch')
@@ -559,6 +626,8 @@ def _stdio_main() -> int:
     try:
         envelope = json.loads(input())
         key = envelope.pop('storage_key')
+        if envelope.get('diagnostic_mode') == 'inspect_target' and envelope.get('operation') != 'InspectTarget':
+            raise AdapterError('diagnostic_mode_operation_not_allowed', stage='diagnostic_guard')
         adapter = StagingServiceAdapter.from_reviewed_binding(
             binding_manifest=envelope['binding_manifest'], artifact_manifest=envelope['artifact_manifest'],
             credential_provider=lambda: key,
@@ -566,8 +635,14 @@ def _stdio_main() -> int:
         result = adapter(envelope['operation'], envelope['request'])
         print(json.dumps({'ok': True, 'result': result}, separators=(',', ':')))
         return 0
+    except AdapterError as exc:
+        adapter_state = locals().get('adapter')
+        if exc.auth_state is None and isinstance(adapter_state, StagingServiceAdapter):
+            exc.auth_state = adapter_state.storage_auth_state
+        print(json.dumps({'ok': False, 'error': exc.diagnostic()}, separators=(',', ':')))
+        return 1
     except Exception:
-        print('{"ok":false,"error":"staging_service_operation_failed"}')
+        print('{"ok":false,"error":{"code":"adapter_internal_error","stage":"adapter"}}')
         return 1
 
 

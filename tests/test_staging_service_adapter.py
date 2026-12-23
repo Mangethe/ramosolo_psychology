@@ -56,6 +56,139 @@ def test_wrong_project_is_rejected_before_any_boundary_call():
     assert calls == []
 
 
+def test_inspect_storage_http_status_is_reported_without_response_body():
+    adapter = make_adapter(lambda *args, **kwargs: Response(401, {'message': 'private-body-sentinel'}))
+    with pytest.raises(service.AdapterError) as caught:
+        adapter('InspectTarget', {'project': service.PROJECT, 'run_id': '12345678-1234-1234-1234-123456789012'})
+    error = caught.value
+    assert error.code == 'storage_api_unexpected_status'
+    assert error.stage == 'storage_http' and error.http_status == 401
+    assert error.auth_state == 'rejected'
+    assert 'private-body-sentinel' not in str(error)
+
+
+def test_inspect_storage_connection_error_is_categorized_and_redacted():
+    def failed(*args, **kwargs):
+        raise RuntimeError('private-connection-sentinel')
+
+    adapter = make_adapter(failed)
+    with pytest.raises(service.AdapterError) as caught:
+        adapter('InspectTarget', {'project': service.PROJECT, 'run_id': '12345678-1234-1234-1234-123456789012'})
+    error = caught.value
+    assert error.code == 'storage_connection_failed' and error.stage == 'storage_connection'
+    assert error.http_status is None and 'private-connection-sentinel' not in str(error)
+
+
+def test_inspect_storage_invalid_response_reports_status_without_body():
+    response = Response(200, {'message': 'private-body-sentinel'})
+    response.json = lambda: (_ for _ in ()).throw(ValueError('private-body-sentinel'))
+    adapter = make_adapter(lambda *args, **kwargs: response)
+    with pytest.raises(service.AdapterError) as caught:
+        adapter('InspectTarget', {'project': service.PROJECT, 'run_id': '12345678-1234-1234-1234-123456789012'})
+    error = caught.value
+    assert error.code == 'storage_api_invalid_response'
+    assert error.stage == 'storage_response_validation' and error.http_status == 200
+    assert adapter.storage_auth_state == 'accepted'
+    assert 'private-body-sentinel' not in str(error)
+
+
+def test_database_connection_failure_reports_only_sqlstate_and_query_category():
+    class SafeSqlFailure(Exception):
+        sqlstate = '08001'
+
+    def failed_connect(**kwargs):
+        raise SafeSqlFailure('private-dsn-sentinel')
+
+    db = service.PostgresBoundary(failed_connect)
+    with pytest.raises(service.AdapterError) as caught:
+        db.fetch_one('SELECT synthetic', (), query_category='inspect_target_state')
+    error = caught.value
+    assert error.code == 'database_connection_failed' and error.stage == 'database_connection'
+    assert error.sqlstate == '08001' and error.query_category == 'inspect_target_state'
+    assert 'private-dsn-sentinel' not in str(error)
+
+
+def test_database_query_failure_reports_sqlstate_and_static_category():
+    class SafeSqlFailure(Exception):
+        sqlstate = '57014'
+
+    class Cursor:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def execute(self, sql, params=()):
+            if sql.startswith('SELECT'):
+                raise SafeSqlFailure('private-query-sentinel')
+        def fetchone(self): return None
+
+    class Transaction:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def transaction(self): return Transaction()
+        def cursor(self): return Cursor()
+
+    db = service.PostgresBoundary(lambda **kwargs: Connection())
+    with pytest.raises(service.AdapterError) as caught:
+        db.fetch_one('SELECT synthetic', (), query_category='inspect_target_state')
+    error = caught.value
+    assert error.code == 'database_query_failed' and error.stage == 'database_query'
+    assert error.sqlstate == '57014' and error.query_category == 'inspect_target_state'
+    assert 'private-query-sentinel' not in str(error)
+
+
+def test_inspect_database_failure_carries_storage_auth_state_safely():
+    class SafeSqlFailure(Exception):
+        sqlstate = '57014'
+
+    db = FakeDatabase(fetch=lambda sql, params: (_ for _ in ()).throw(SafeSqlFailure('private-query-sentinel')))
+    adapter = make_adapter(lambda *args, **kwargs: Response(404), db)
+    with pytest.raises(service.AdapterError) as caught:
+        adapter('InspectTarget', {'project': service.PROJECT, 'run_id': '12345678-1234-1234-1234-123456789012'})
+    assert caught.value.stage == 'database_query'
+    assert caught.value.sqlstate == '57014' and caught.value.query_category == 'inspect_target_state'
+    assert adapter.storage_auth_state == 'accepted'
+    assert 'private-query-sentinel' not in str(caught.value)
+
+
+def test_binding_errors_have_a_safe_validation_stage():
+    with pytest.raises(service.AdapterError) as caught:
+        service.StagingServiceAdapter(credential_provider=lambda: 'sb_secret_x',
+                                      binding={'project': 'practice-project', 'synthetic': True})
+    assert caught.value.stage == 'binding_validation'
+    assert caught.value.code == 'binding_wrong_target_or_not_synthetic'
+
+
+def test_stdio_reports_only_safe_binding_diagnostic(monkeypatch, tmp_path, capsys):
+    import builtins
+    envelope = {'operation': 'InspectTarget', 'diagnostic_mode': 'inspect_target',
+                'request': {'project': service.PROJECT, 'run_id': '12345678-1234-1234-1234-123456789012'},
+                'binding_manifest': str(tmp_path / 'missing-binding.json'),
+                'artifact_manifest': str(tmp_path / 'missing-artifacts.json'),
+                'storage_key': 'sb_secret_synthetic_test'}
+    monkeypatch.setattr(builtins, 'input', lambda: json.dumps(envelope))
+    assert service._stdio_main() == 1
+    output = capsys.readouterr().out
+    payload = json.loads(output)
+    assert payload['error'] == {'code': 'binding_manifest_unavailable_or_invalid', 'stage': 'binding_validation'}
+    assert 'sb_secret_synthetic_test' not in output
+
+
+def test_stdio_inspect_diagnostic_mode_rejects_mutating_operation(monkeypatch, capsys):
+    import builtins
+    envelope = {'operation': 'CreateResource', 'diagnostic_mode': 'inspect_target',
+                'request': {'project': service.PROJECT, 'run_id': '12345678-1234-1234-1234-123456789012'},
+                'binding_manifest': 'unused', 'artifact_manifest': 'unused', 'storage_key': 'sb_secret_synthetic_test'}
+    monkeypatch.setattr(builtins, 'input', lambda: json.dumps(envelope))
+    assert service._stdio_main() == 1
+    output = capsys.readouterr().out
+    payload = json.loads(output)
+    assert payload['error'] == {'code': 'diagnostic_mode_operation_not_allowed', 'stage': 'diagnostic_guard'}
+    assert 'sb_secret_synthetic_test' not in output
+
+
 def test_adapter_requires_reviewed_synthetic_binding_manifest(tmp_path):
     binding_path = tmp_path / 'binding.json'
     binding_path.write_text(json.dumps({'schema': 1, 'project': service.PROJECT, 'synthetic': True,

@@ -344,6 +344,47 @@ print(json.dumps({{'ok':True,'result':{{'project':envelope['request']['project']
     assert not run_manifest.exists()
 
 
+def test_operator_bridge_exposes_only_allowlisted_diagnostic_fields(tmp_path):
+    fixture, policy, artifacts, backup_root, backup_manifest, binding, _, _ = setup_operator_mock_case(tmp_path, conflict=False)
+    operator = tmp_path / 'operator.ps1'
+    source = operator.read_text()
+    bridge = tmp_path / 'diagnostic_error_bridge.py'
+    bridge.write_text("""
+import json,sys
+json.loads(sys.stdin.readline())
+print(json.dumps({'ok':False,'error':{'code':'database_query_failed','stage':'database_query',
+    'sqlstate':'57014','query_category':'inspect_target_state','auth_state':'accepted',
+    'raw':'body-and-secret-sentinel'}},separators=(',',':')))
+""")
+    old = 'return New-StagingProductionService -BindingManifest $Binding -ArtifactManifest $Artifacts'
+    replacement = (
+        "return New-StagingProductionService -ProtectedOwnerCredentialProvider "
+        "{ Get-StagingOwnerStorageCredential -CredentialReader { param($target) "
+        "if($target -cne 'Ramosolo/staging/bxymcfepyqoxenysayoo/storage-owner'){throw 'target_mismatch'}; "
+        "'sb_secret_test' } } -BindingManifest $Binding -ArtifactManifest $Artifacts "
+        f"-BridgeScriptPath '{bridge.as_posix()}'"
+    )
+    assert old in source
+    source = source.replace(old, replacement)
+    guard = "if(!$UseMockService -and $rootDrive -eq $fixtureDrive){throw 'backup_must_be_separate_volume'}"
+    assert guard in source
+    operator.write_text(source.replace(guard, "if($false){throw 'backup_must_be_separate_volume'}"))
+    run_manifest = tmp_path / 'diagnostic-error-run.json'
+    result = subprocess.run(['pwsh', '-NoProfile', '-File', str(operator), '-Action', 'prepare',
+        '-Fixture', str(fixture), '-Policy', str(policy), '-ArtifactManifest', str(artifacts),
+        '-BackupRoot', str(backup_root), '-BackupManifest', str(backup_manifest),
+        '-BindingManifest', str(binding), '-RunManifestPath', str(run_manifest),
+        '-OperatorConfirmedVeraCryptMounted', '-OperatorConfirmedStagingTarget',
+        '-OperatorConfirmedSingleDocumentRehearsal'], capture_output=True, text=True, timeout=20)
+    assert result.returncode != 0
+    assert 'stage=database_query' in result.stderr and 'category=database_query_failed' in result.stderr
+    assert 'sqlstate=57014' in result.stderr and 'query_category=inspect_target_state' in result.stderr
+    assert 'auth_state=accepted' in result.stderr
+    assert 'body-and-secret-sentinel' not in result.stdout + result.stderr
+    assert 'sb_secret_test' not in result.stdout + result.stderr
+    assert not run_manifest.exists()
+
+
 @pytest.mark.parametrize(('shape', 'category'), [
     ('null', 'protected_owner_credential_return_type_mismatch'),
     ('multiple', 'protected_owner_credential_output_count_mismatch'),

@@ -59,6 +59,7 @@ function New-StagingProductionService {
         $credential=$null
         if(!$key.StartsWith('sb_secret_', [StringComparison]::Ordinal) -or $key.Length -le 10){$key=$null;throw 'owner_storage_key_type_mismatch'}
         $envelope=[ordered]@{operation=$Operation;request=$Request;binding_manifest=$binding;artifact_manifest=$artifacts;storage_key=$key}
+        if($Operation -eq 'InspectTarget'){$envelope.diagnostic_mode='inspect_target'}
         $json=$envelope|ConvertTo-Json -Depth 14 -Compress
         $start=[Diagnostics.ProcessStartInfo]::new()
         $start.FileName='python'
@@ -78,9 +79,20 @@ function New-StagingProductionService {
             $process.StandardInput.Close()
             if(!$process.WaitForExit(30000)){$process.Kill($true);throw 'service_adapter_timeout'}
             $output=$process.StandardOutput.ReadToEnd()
-            if($process.ExitCode -ne 0){throw 'staging_service_operation_failed'}
-            $response=$output|ConvertFrom-Json
-            if($response.ok -ne $true){throw 'staging_service_operation_failed'}
+            try{$response=$output|ConvertFrom-Json}catch{throw 'staging_service_protocol_failed'}
+            if($response.ok -ne $true){
+                $errorInfo=$response.error
+                $category='adapter_internal_error';$stage='adapter'
+                if($errorInfo.code -is [string] -and $errorInfo.code -match '^[a-z0-9_]{1,64}$'){$category=$errorInfo.code}
+                if($errorInfo.stage -is [string] -and $errorInfo.stage -match '^[a-z0-9_]{1,48}$'){$stage=$errorInfo.stage}
+                $details=@("stage=$stage","category=$category")
+                if(($errorInfo.http_status -is [int] -or $errorInfo.http_status -is [long]) -and $errorInfo.http_status -ge 100 -and $errorInfo.http_status -le 599){$details+="http_status=$($errorInfo.http_status)"}
+                if($errorInfo.sqlstate -is [string] -and $errorInfo.sqlstate -match '^[0-9A-Z]{5}$'){$details+="sqlstate=$($errorInfo.sqlstate)"}
+                if($errorInfo.query_category -is [string] -and $errorInfo.query_category -match '^[a-z0-9_]{1,48}$'){$details+="query_category=$($errorInfo.query_category)"}
+                if($errorInfo.auth_state -is [string] -and $errorInfo.auth_state -in @('accepted','rejected')){$details+="auth_state=$($errorInfo.auth_state)"}
+                throw ('staging_service_operation_failed;'+($details -join ';'))
+            }
+            if($process.ExitCode -ne 0){throw 'staging_service_protocol_failed'}
             return $response.result
         } finally {
             $credential=$null;$key=$null;$json=$null;$envelope=$null
