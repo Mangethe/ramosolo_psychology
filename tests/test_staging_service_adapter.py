@@ -130,6 +130,25 @@ def test_legacy_not_found_never_marks_bucket_absent():
     assert adapter.storage_auth_state is None
 
 
+def test_documented_bucket_not_found_text_on_http_400_is_not_absence():
+    adapter = make_adapter(lambda *args, **kwargs: Response(
+        400, {'code': 'NoSuchBucket', 'message': 'Bucket not found'}))
+    with pytest.raises(service.AdapterError) as caught:
+        adapter._get_bucket()
+    error = caught.value
+    assert error.code == 'storage_unknown_bad_request'
+    assert error.stage == 'storage_http' and error.http_status == 400
+    assert error.content_type == 'application/json' and error.error_envelope == 'current'
+    assert adapter.storage_auth_state is None
+
+
+def test_documented_no_such_bucket_404_is_the_only_bucket_absence_result():
+    adapter = make_adapter(lambda *args, **kwargs: Response(
+        404, {'code': 'NoSuchBucket', 'message': 'Bucket not found'}))
+    assert adapter._get_bucket() is None
+    assert adapter.storage_auth_state == 'accepted'
+
+
 def test_storage_request_construction_is_pinned_and_uses_only_required_headers():
     calls = []
     adapter = make_adapter(lambda method, url, **kwargs: calls.append((method, url, kwargs)) or Response(200, {}))
