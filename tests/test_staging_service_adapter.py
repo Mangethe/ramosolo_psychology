@@ -61,10 +61,49 @@ def test_inspect_storage_http_status_is_reported_without_response_body():
     with pytest.raises(service.AdapterError) as caught:
         adapter('InspectTarget', {'project': service.PROJECT, 'run_id': '12345678-1234-1234-1234-123456789012'})
     error = caught.value
-    assert error.code == 'storage_api_unexpected_status'
+    assert error.code == 'storage_credentials_rejected'
     assert error.stage == 'storage_http' and error.http_status == 401
     assert error.auth_state == 'rejected'
     assert 'private-body-sentinel' not in str(error)
+
+
+def inspect_storage_response(response):
+    adapter = make_adapter(lambda *args, **kwargs: response)
+    with pytest.raises(service.AdapterError) as caught:
+        adapter('InspectTarget', {'project': service.PROJECT, 'run_id': '12345678-1234-1234-1234-123456789012'})
+    return caught.value, adapter
+
+
+def test_only_documented_no_such_bucket_404_is_confirmed_absent():
+    error, adapter = inspect_storage_response(Response(404, {'code': 'NoSuchBucket', 'message': 'private'}))
+    # The bucket lookup may proceed to the database, so use a DB failure to prove
+    # the 404 was interpreted as absence rather than as the final error.
+    assert error.code == 'database_target_or_owner_mismatch'
+    assert adapter.storage_auth_state == 'accepted'
+
+
+@pytest.mark.parametrize(('status', 'body', 'expected'), [
+    (401, {'code': 'unauthorized', 'message': 'private'}, 'storage_credentials_rejected'),
+    (403, {'code': 'AccessDenied', 'message': 'private'}, 'storage_access_denied'),
+    (400, {'code': 'InvalidRequest', 'message': 'private'}, 'storage_malformed_request'),
+    (400, {'code': 'private-unrecognized-code', 'message': 'private'}, 'storage_unknown_bad_request'),
+    (404, {'code': 'not_found', 'message': 'private'}, 'storage_api_unexpected_status'),
+])
+def test_storage_http_error_codes_are_allowlisted_and_sanitized(status, body, expected):
+    error, _ = inspect_storage_response(Response(status, body))
+    assert error.stage == 'storage_http' and error.http_status == status
+    assert error.code == expected
+    assert 'private' not in str(error)
+
+
+@pytest.mark.parametrize('content', [b'{bad-json private-sentinel}', b'x' * 4097])
+def test_malformed_or_oversized_storage_error_response_is_not_interpreted(content):
+    response = Response(400)
+    response.content = content
+    error, _ = inspect_storage_response(response)
+    assert error.code == 'storage_error_response_invalid'
+    assert error.stage == 'storage_response_validation' and error.http_status == 400
+    assert 'private-sentinel' not in str(error)
 
 
 def test_inspect_storage_connection_error_is_categorized_and_redacted():
@@ -81,7 +120,7 @@ def test_inspect_storage_connection_error_is_categorized_and_redacted():
 
 def test_inspect_storage_invalid_response_reports_status_without_body():
     response = Response(200, {'message': 'private-body-sentinel'})
-    response.json = lambda: (_ for _ in ()).throw(ValueError('private-body-sentinel'))
+    response.content = b'{private-body-sentinel'
     adapter = make_adapter(lambda *args, **kwargs: response)
     with pytest.raises(service.AdapterError) as caught:
         adapter('InspectTarget', {'project': service.PROJECT, 'run_id': '12345678-1234-1234-1234-123456789012'})
@@ -144,7 +183,7 @@ def test_inspect_database_failure_carries_storage_auth_state_safely():
         sqlstate = '57014'
 
     db = FakeDatabase(fetch=lambda sql, params: (_ for _ in ()).throw(SafeSqlFailure('private-query-sentinel')))
-    adapter = make_adapter(lambda *args, **kwargs: Response(404), db)
+    adapter = make_adapter(lambda *args, **kwargs: Response(404, {'code': 'NoSuchBucket'}), db)
     with pytest.raises(service.AdapterError) as caught:
         adapter('InspectTarget', {'project': service.PROJECT, 'run_id': '12345678-1234-1234-1234-123456789012'})
     assert caught.value.stage == 'database_query'

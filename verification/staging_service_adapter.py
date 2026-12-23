@@ -237,7 +237,7 @@ class StagingServiceAdapter:
         try:
             response = self._http(method, BASE_URL + path, headers=headers, json=json_body, data=body,
                                   timeout=(3.05, 8), allow_redirects=False)
-            if response.status_code in (200, 201, 204, 404):
+            if response.status_code in (200, 201, 204):
                 self.storage_auth_state = 'accepted'
             elif response.status_code in (401, 403):
                 self.storage_auth_state = 'rejected'
@@ -256,13 +256,58 @@ class StagingServiceAdapter:
                                http_status=status) from None
 
     @staticmethod
-    def _json(response: Any, expected: tuple[int, ...]) -> Any:
-        if response.status_code not in expected:
-            raise AdapterError('storage_api_unexpected_status', stage='storage_http',
-                               http_status=response.status_code,
-                               auth_state='rejected' if response.status_code in (401, 403) else None)
+    def _error_code(response: Any) -> tuple[str | None, bool]:
+        """Read only a tiny JSON error envelope; never retain or expose body text."""
         try:
-            return response.json() if response.content else {}
+            content = response.content
+            if not isinstance(content, (bytes, bytearray)) or len(content) > 4096:
+                return None, False
+            if not content:
+                return None, False
+            payload = json.loads(content)
+            if not isinstance(payload, Mapping):
+                return None, False
+            code = payload.get('code')
+            if not isinstance(code, str) or len(code) > 48:
+                return None, False
+            return code, True
+        except Exception:
+            return None, False
+
+    @classmethod
+    def _http_error(cls, response: Any) -> AdapterError:
+        status = response.status_code
+        code, valid_envelope = cls._error_code(response)
+        if not valid_envelope and status in (400, 404):
+            return AdapterError('storage_error_response_invalid', stage='storage_response_validation',
+                                http_status=status,
+                                auth_state='rejected' if status in (401, 403) else None)
+        # These are the documented Storage error codes. Require status/code pairs;
+        # legacy generic `not_found` is deliberately not treated as absence.
+        if status == 404 and code == 'NoSuchBucket':
+            category = 'storage_bucket_missing'
+        elif status == 401 or (status == 403 and code in {'InvalidSignature', 'SignatureDoesNotMatch', 'unauthorized'}):
+            category = 'storage_credentials_rejected'
+        elif status in (401, 403):
+            category = 'storage_access_denied'
+        elif status == 400 and code in {'InvalidRequest', 'InvalidBucketName', 'InvalidKey', 'invalid_input'}:
+            category = 'storage_malformed_request'
+        elif status == 400:
+            category = 'storage_unknown_bad_request'
+        else:
+            category = 'storage_api_unexpected_status'
+        return AdapterError(category, stage='storage_http', http_status=status,
+                            auth_state='rejected' if status in (401, 403) else None)
+
+    @classmethod
+    def _json(cls, response: Any, expected: tuple[int, ...]) -> Any:
+        if response.status_code not in expected:
+            raise cls._http_error(response)
+        try:
+            content = response.content
+            if len(content) > 1024 * 1024:
+                raise ValueError('response too large')
+            return json.loads(content) if content else {}
         except Exception:
             raise AdapterError('storage_api_invalid_response', stage='storage_response_validation',
                                http_status=response.status_code) from None
@@ -271,7 +316,11 @@ class StagingServiceAdapter:
         path = '/bucket/' + quote(BUCKET, safe='')
         response = self._http_call('GET', path)
         if response.status_code == 404:
-            return None
+            error = self._http_error(response)
+            if error.code == 'storage_bucket_missing':
+                self.storage_auth_state = 'accepted'
+                return None
+            raise error
         data = self._json(response, (200,))
         if not isinstance(data, Mapping):
             raise AdapterError('storage_bucket_response_invalid', stage='storage_response_validation',
