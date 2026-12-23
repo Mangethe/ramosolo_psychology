@@ -354,6 +354,7 @@ import json,sys
 json.loads(sys.stdin.readline())
 print(json.dumps({'ok':False,'error':{'code':'database_query_failed','stage':'database_query',
     'sqlstate':'57014','query_category':'inspect_target_state','auth_state':'accepted',
+    'content_type':'application/json','error_envelope':'legacy',
     'raw':'body-and-secret-sentinel'}},separators=(',',':')))
 """)
     old = 'return New-StagingProductionService -BindingManifest $Binding -ArtifactManifest $Artifacts'
@@ -380,6 +381,7 @@ print(json.dumps({'ok':False,'error':{'code':'database_query_failed','stage':'da
     assert 'stage=database_query' in result.stderr and 'category=database_query_failed' in result.stderr
     assert 'sqlstate=57014' in result.stderr and 'query_category=inspect_target_state' in result.stderr
     assert 'auth_state=accepted' in result.stderr
+    assert 'content_type=application/json' in result.stderr and 'error_envelope=legacy' in result.stderr
     assert 'body-and-secret-sentinel' not in result.stdout + result.stderr
     assert 'sb_secret_test' not in result.stdout + result.stderr
     assert not run_manifest.exists()

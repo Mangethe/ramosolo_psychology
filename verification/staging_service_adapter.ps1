@@ -90,6 +90,8 @@ function New-StagingProductionService {
                 if($errorInfo.sqlstate -is [string] -and $errorInfo.sqlstate -match '^[0-9A-Z]{5}$'){$details+="sqlstate=$($errorInfo.sqlstate)"}
                 if($errorInfo.query_category -is [string] -and $errorInfo.query_category -match '^[a-z0-9_]{1,48}$'){$details+="query_category=$($errorInfo.query_category)"}
                 if($errorInfo.auth_state -is [string] -and $errorInfo.auth_state -in @('accepted','rejected')){$details+="auth_state=$($errorInfo.auth_state)"}
+                if($errorInfo.content_type -is [string] -and $errorInfo.content_type -in @('application/json','application/problem+json','text/plain','other','missing')){$details+="content_type=$($errorInfo.content_type)"}
+                if($errorInfo.error_envelope -is [string] -and $errorInfo.error_envelope -in @('current','legacy','invalid','oversized')){$details+="error_envelope=$($errorInfo.error_envelope)"}
                 throw ('staging_service_operation_failed;'+($details -join ';'))
             }
             if($process.ExitCode -ne 0){throw 'staging_service_protocol_failed'}

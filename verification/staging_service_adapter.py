@@ -33,13 +33,20 @@ class AdapterError(RuntimeError):
 
     def __init__(self, code: str, *, stage: str | None = None, http_status: int | None = None,
                  sqlstate: str | None = None, query_category: str | None = None,
-                 auth_state: str | None = None):
+                 auth_state: str | None = None, content_type: str | None = None,
+                 error_envelope: str | None = None):
         self.code = code
         self.stage = stage
         self.http_status = http_status if type(http_status) is int and 100 <= http_status <= 599 else None
         self.sqlstate = sqlstate if isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate) else None
         self.query_category = query_category if isinstance(query_category, str) and re.fullmatch(r'[a-z0-9_]{1,48}', query_category) else None
         self.auth_state = auth_state if auth_state in {'accepted', 'rejected'} else None
+        self.content_type = content_type if content_type in {
+            'application/json', 'application/problem+json', 'text/plain', 'other', 'missing'
+        } else None
+        self.error_envelope = error_envelope if error_envelope in {
+            'current', 'legacy', 'invalid', 'oversized'
+        } else None
         super().__init__(code)
 
     def diagnostic(self) -> dict[str, Any]:
@@ -54,6 +61,10 @@ class AdapterError(RuntimeError):
             result['query_category'] = self.query_category
         if self.auth_state:
             result['auth_state'] = self.auth_state
+        if self.content_type:
+            result['content_type'] = self.content_type
+        if self.error_envelope:
+            result['error_envelope'] = self.error_envelope
         return result
 
 
@@ -236,12 +247,13 @@ class StagingServiceAdapter:
             headers.update(extra_headers)
         try:
             response = self._http(method, BASE_URL + path, headers=headers, json=json_body, data=body,
-                                  timeout=(3.05, 8), allow_redirects=False)
+                                  timeout=(3.05, 8), allow_redirects=False, stream=True)
             if response.status_code in (200, 201, 204):
                 self.storage_auth_state = 'accepted'
             elif response.status_code in (401, 403):
                 self.storage_auth_state = 'rejected'
             if mutation and response.status_code >= 500:
+                response.close()
                 raise AmbiguousMutation('storage_mutation_outcome_unknown', stage='storage_mutation',
                                         http_status=response.status_code)
             return response
@@ -256,57 +268,106 @@ class StagingServiceAdapter:
                                http_status=status) from None
 
     @staticmethod
-    def _error_code(response: Any) -> tuple[str | None, bool]:
-        """Read only a tiny JSON error envelope; never retain or expose body text."""
+    def _content_type(response: Any) -> str:
         try:
-            content = response.content
-            if not isinstance(content, (bytes, bytearray)) or len(content) > 4096:
-                return None, False
+            raw = response.headers.get('Content-Type', '')
+            media_type = raw.split(';', 1)[0].strip().lower()
+        except Exception:
+            return 'missing'
+        if media_type in {'application/json', 'application/problem+json', 'text/plain'}:
+            return media_type
+        return 'other' if media_type else 'missing'
+
+    @staticmethod
+    def _bounded_body(response: Any, limit: int) -> bytes | None:
+        """Read at most limit+1 bytes, including for streamed Requests responses."""
+        raw = getattr(response, 'raw', None)
+        try:
+            if raw is not None and callable(getattr(raw, 'read', None)):
+                content = raw.read(limit + 1, decode_content=True)
+            else:
+                content = response.content
+            if not isinstance(content, (bytes, bytearray)):
+                return None
+            return bytes(content[:limit + 1])
+        except Exception:
+            return None
+        finally:
+            if raw is not None and callable(getattr(raw, 'read', None)):
+                try:
+                    response.close()
+                except Exception:
+                    pass
+
+    @classmethod
+    def _error_code(cls, response: Any) -> tuple[str | None, str]:
+        """Recognise only documented current/legacy JSON envelopes in bounded memory."""
+        content = cls._bounded_body(response, 4096)
+        if content is None:
+            return None, 'invalid'
+        if len(content) > 4096:
+            return None, 'oversized'
+        try:
             if not content:
-                return None, False
+                return None, 'invalid'
             payload = json.loads(content)
             if not isinstance(payload, Mapping):
-                return None, False
+                return None, 'invalid'
             code = payload.get('code')
-            if not isinstance(code, str) or len(code) > 48:
-                return None, False
-            return code, True
+            message = payload.get('message')
+            if not isinstance(code, str) or len(code) > 48 or not isinstance(message, str):
+                return None, 'invalid'
+            if 'httpStatusCode' in payload:
+                legacy_status = payload.get('httpStatusCode')
+                if type(legacy_status) is not int or legacy_status != response.status_code:
+                    return None, 'invalid'
+                return code, 'legacy'
+            return code, 'current'
         except Exception:
-            return None, False
+            return None, 'invalid'
 
     @classmethod
     def _http_error(cls, response: Any) -> AdapterError:
         status = response.status_code
-        code, valid_envelope = cls._error_code(response)
-        if not valid_envelope and status in (400, 404):
+        code, envelope = cls._error_code(response)
+        content_type = cls._content_type(response)
+        if envelope in {'invalid', 'oversized'} and status not in (401, 403):
             return AdapterError('storage_error_response_invalid', stage='storage_response_validation',
-                                http_status=status,
-                                auth_state='rejected' if status in (401, 403) else None)
+                                http_status=status, content_type=content_type, error_envelope=envelope)
         # These are the documented Storage error codes. Require status/code pairs;
-        # legacy generic `not_found` is deliberately not treated as absence.
+        # legacy generic `not_found` is deliberately ambiguous, never bucket absence.
         if status == 404 and code == 'NoSuchBucket':
             category = 'storage_bucket_missing'
-        elif status == 401 or (status == 403 and code in {'InvalidSignature', 'SignatureDoesNotMatch', 'unauthorized'}):
+        elif status == 401 or (status == 403 and code in {
+            'InvalidSignature', 'SignatureDoesNotMatch', 'S3InvalidAccessKeyId'
+        }):
             category = 'storage_credentials_rejected'
-        elif status in (401, 403):
+        elif status == 403:
             category = 'storage_access_denied'
-        elif status == 400 and code in {'InvalidRequest', 'InvalidBucketName', 'InvalidKey', 'invalid_input'}:
+        elif status == 404 and code in {'NoSuchKey', 'NoSuchUpload', 'TenantNotFound', 'not_found'}:
+            category = 'storage_resource_not_found_or_forbidden'
+        elif status == 400 and code in {
+            'InvalidRequest', 'InvalidBucketName', 'InvalidKey', 'InvalidMimeType', 'InvalidUploadId',
+            'MissingParameter', 'MissingContentLength', 'InvalidChecksum', 'S3MaximumCredentialsLimit',
+            'invalid_input'
+        }:
             category = 'storage_malformed_request'
         elif status == 400:
             category = 'storage_unknown_bad_request'
         else:
             category = 'storage_api_unexpected_status'
-        return AdapterError(category, stage='storage_http', http_status=status,
-                            auth_state='rejected' if status in (401, 403) else None)
+        auth_state = 'rejected' if status == 401 or category == 'storage_credentials_rejected' else None
+        return AdapterError(category, stage='storage_http', http_status=status, auth_state=auth_state,
+                            content_type=content_type, error_envelope=envelope)
 
     @classmethod
     def _json(cls, response: Any, expected: tuple[int, ...]) -> Any:
         if response.status_code not in expected:
             raise cls._http_error(response)
         try:
-            content = response.content
-            if len(content) > 1024 * 1024:
-                raise ValueError('response too large')
+            content = cls._bounded_body(response, 1024 * 1024)
+            if content is None or len(content) > 1024 * 1024:
+                raise ValueError('response too large or unavailable')
             return json.loads(content) if content else {}
         except Exception:
             raise AdapterError('storage_api_invalid_response', stage='storage_response_validation',

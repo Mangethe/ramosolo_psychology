@@ -14,10 +14,11 @@ SPEC.loader.exec_module(service)
 
 
 class Response:
-    def __init__(self, status, body=None):
+    def __init__(self, status, body=None, *, content_type='application/json'):
         self.status_code = status
         self._body = body
         self.content = json.dumps(body).encode() if body is not None else b''
+        self.headers = {'Content-Type': content_type} if content_type else {}
 
     def json(self):
         return self._body
@@ -87,13 +88,66 @@ def test_only_documented_no_such_bucket_404_is_confirmed_absent():
     (403, {'code': 'AccessDenied', 'message': 'private'}, 'storage_access_denied'),
     (400, {'code': 'InvalidRequest', 'message': 'private'}, 'storage_malformed_request'),
     (400, {'code': 'private-unrecognized-code', 'message': 'private'}, 'storage_unknown_bad_request'),
-    (404, {'code': 'not_found', 'message': 'private'}, 'storage_api_unexpected_status'),
+    (404, {'code': 'not_found', 'message': 'private'}, 'storage_resource_not_found_or_forbidden'),
 ])
 def test_storage_http_error_codes_are_allowlisted_and_sanitized(status, body, expected):
     error, _ = inspect_storage_response(Response(status, body))
     assert error.stage == 'storage_http' and error.http_status == status
     assert error.code == expected
     assert 'private' not in str(error)
+
+
+@pytest.mark.parametrize(('status', 'body', 'expected', 'envelope'), [
+    (400, {'code': 'InvalidRequest', 'message': 'private'}, 'storage_malformed_request', 'current'),
+    (400, {'httpStatusCode': 400, 'code': 'InvalidRequest', 'message': 'private'},
+     'storage_malformed_request', 'legacy'),
+    (400, {'httpStatusCode': 400, 'code': 'UnknownOldCode', 'message': 'private'},
+     'storage_unknown_bad_request', 'legacy'),
+    (404, {'httpStatusCode': 404, 'code': 'not_found', 'message': 'private'},
+     'storage_resource_not_found_or_forbidden', 'legacy'),
+    (404, {'code': 'NoSuchBucket', 'message': 'private'}, 'database_target_or_owner_mismatch', 'current'),
+])
+def test_current_and_legacy_storage_envelopes_are_recognized_without_body_leakage(
+        status, body, expected, envelope):
+    error, adapter = inspect_storage_response(Response(status, body))
+    if expected == 'database_target_or_owner_mismatch':
+        assert error.code == expected and adapter.storage_auth_state == 'accepted'
+    else:
+        assert error.code == expected
+        assert error.stage in {'storage_http', 'storage_response_validation'}
+        assert error.error_envelope == envelope
+        assert error.content_type == 'application/json'
+    assert 'private' not in str(error)
+
+
+def test_legacy_not_found_never_marks_bucket_absent():
+    adapter = make_adapter(lambda *args, **kwargs: Response(
+        404, {'httpStatusCode': 404, 'code': 'not_found', 'message': 'private'}))
+    with pytest.raises(service.AdapterError) as caught:
+        adapter('InspectTarget', {'project': service.PROJECT,
+                                  'run_id': '12345678-1234-1234-1234-123456789012'})
+    assert caught.value.code == 'storage_resource_not_found_or_forbidden'
+    assert adapter.storage_auth_state is None
+
+
+def test_storage_request_construction_is_pinned_and_uses_only_required_headers():
+    calls = []
+    adapter = make_adapter(lambda method, url, **kwargs: calls.append((method, url, kwargs)) or Response(200, {}))
+    assert adapter._get_bucket() == {}
+    assert adapter._object_info() == {}
+    assert len(calls) == 2
+    method, url, kwargs = calls[0]
+    assert method == 'GET'
+    assert url == 'https://bxymcfepyqoxenysayoo.supabase.co/storage/v1/bucket/ramosolo-scan-synthetic'
+    assert kwargs['headers'] == {'apikey': 'sb_secret_x', 'Accept': 'application/json'}
+    assert kwargs['allow_redirects'] is False and kwargs['stream'] is True
+    assert 'Authorization' not in kwargs['headers']
+    method, url, kwargs = calls[1]
+    assert method == 'GET'
+    assert url == ('https://bxymcfepyqoxenysayoo.supabase.co/storage/v1/object/info/'
+                   'ramosolo-scan-synthetic/quarantine/528e20e30856d0cf09f45359851a0ad5')
+    assert kwargs['headers'] == {'apikey': 'sb_secret_x', 'Accept': 'application/json'}
+    assert 'Authorization' not in kwargs['headers']
 
 
 @pytest.mark.parametrize('content', [b'{bad-json private-sentinel}', b'x' * 4097])
@@ -103,7 +157,40 @@ def test_malformed_or_oversized_storage_error_response_is_not_interpreted(conten
     error, _ = inspect_storage_response(response)
     assert error.code == 'storage_error_response_invalid'
     assert error.stage == 'storage_response_validation' and error.http_status == 400
+    assert error.error_envelope == ('oversized' if len(content) > 4096 else 'invalid')
     assert 'private-sentinel' not in str(error)
+
+
+def test_streamed_storage_error_body_read_is_bounded_and_closed():
+    class Raw:
+        requested = None
+        def read(self, size, decode_content=False):
+            self.requested = size
+            return b'x' * size
+
+    class StreamResponse:
+        status_code = 400
+        headers = {'Content-Type': 'application/json; charset=utf-8'}
+        def __init__(self):
+            self.raw = Raw()
+            self.closed = False
+        def close(self):
+            self.closed = True
+
+    response = StreamResponse()
+    error, _ = inspect_storage_response(response)
+    assert error.code == 'storage_error_response_invalid'
+    assert error.error_envelope == 'oversized'
+    assert error.content_type == 'application/json'
+    assert response.raw.requested == 4097 and response.closed
+
+
+def test_upstream_content_type_is_reduced_to_safe_allowlist():
+    error, _ = inspect_storage_response(Response(
+        400, {'code': 'UnknownPrivateCode', 'message': 'private'},
+        content_type='application/json; private=sentinel'))
+    assert error.content_type == 'application/json'
+    assert 'sentinel' not in str(error)
 
 
 def test_inspect_storage_connection_error_is_categorized_and_redacted():
@@ -183,7 +270,7 @@ def test_inspect_database_failure_carries_storage_auth_state_safely():
         sqlstate = '57014'
 
     db = FakeDatabase(fetch=lambda sql, params: (_ for _ in ()).throw(SafeSqlFailure('private-query-sentinel')))
-    adapter = make_adapter(lambda *args, **kwargs: Response(404, {'code': 'NoSuchBucket'}), db)
+    adapter = make_adapter(lambda *args, **kwargs: Response(404, {'code': 'NoSuchBucket', 'message': 'private'}), db)
     with pytest.raises(service.AdapterError) as caught:
         adapter('InspectTarget', {'project': service.PROJECT, 'run_id': '12345678-1234-1234-1234-123456789012'})
     assert caught.value.stage == 'database_query'
