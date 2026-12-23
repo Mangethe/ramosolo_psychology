@@ -4,7 +4,14 @@ param(
     [string]$Policy = (Join-Path (Split-Path -Parent $PSScriptRoot) 'docs\staging-reader-policies.psql'),
     [string]$ArtifactManifest = (Join-Path (Split-Path -Parent $PSScriptRoot) 'verification\staging-storage-artifacts.json'),
     [string]$BackupRoot,
-    [switch]$OperatorConfirmedVeraCryptMounted
+    [string]$BackupManifest,
+    [string]$BindingManifest = 'C:\Temp\RamosoloProtectedBindings\staging-synthetic-binding.json',
+    [string]$RunManifestPath = 'C:\Temp\RamosoloProtectedBindings\staging-run-manifest.json',
+    [switch]$OperatorConfirmedVeraCryptMounted,
+    [switch]$OperatorConfirmedStagingTarget,
+    [switch]$OperatorConfirmedSingleDocumentRehearsal,
+    [switch]$UseMockService,
+    [string]$MockServiceScript
 )
 $ErrorActionPreference='Stop'
 $backupCore=Join-Path $PSScriptRoot 'staging_backup_core.ps1'
@@ -29,6 +36,17 @@ function Get-VerifiedLocalInputs {
     foreach($entry in $manifest.files){ if(!(Test-Path -LiteralPath $entry.path -PathType Leaf) -or (Get-FileHash -LiteralPath $entry.path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $entry.sha256){throw 'reviewed_artifact_hash_mismatch'} }
     [pscustomobject]@{size=$item.Length;sha256=$sha;policy_sha256=$policyHash;artifact_count=@($manifest.files).Count}
 }
+function Get-StagingOperatorService {
+    param([switch]$Mock,[string]$MockScript,[string]$Binding,[string]$Artifacts)
+    if($Mock){
+        if(!$MockScript -or !(Test-Path -LiteralPath $MockScript -PathType Leaf)){throw 'mock_service_script_required'}
+        . $MockScript
+        if(!(Get-Command New-StagingMockService -ErrorAction SilentlyContinue)){throw 'mock_service_factory_missing'}
+        return New-StagingMockService
+    }
+    if($MockScript){throw 'mock_service_flag_required'}
+    return New-StagingProductionService -BindingManifest $Binding -ArtifactManifest $Artifacts
+}
 $facts=Get-VerifiedLocalInputs
 if($Action -eq 'preflight') { 'offline_preflight=PASS'; "fixture_bytes=$($facts.size);fixture_sha256=$($facts.sha256);policy_sha256=$($facts.policy_sha256);artifact_count=$($facts.artifact_count)"; exit 0 }
 if($Action -eq 'dry-run') { 'hosted_calls=0'; "target_project=$project;bucket=$bucket;object_bytes=$size;object_sha256=$sha;policy_sha256=$($facts.policy_sha256)"; 'prepare_activate_cleanup=not_run'; exit 0 }
@@ -45,5 +63,27 @@ if($Action -eq 'backup') {
     exit 0
 }
 if($Action -eq 'activate'){throw 'activation_disabled'}
-if($Action -in @('prepare','cleanup')){throw 'hosted_actions_locked_mocked_service_tests_only'}
+if($Action -in @('prepare','cleanup')){
+    if($Action -eq 'prepare'){
+        if(!$OperatorConfirmedVeraCryptMounted -or !$OperatorConfirmedStagingTarget -or !$OperatorConfirmedSingleDocumentRehearsal){throw 'operator_approval_required_for_prepare'}
+        if(!$BackupRoot -or !(Test-Path -LiteralPath $BackupRoot -PathType Container)){throw 'mounted_protected_backup_volume_required'}
+        $resolvedRoot=(Resolve-Path -LiteralPath $BackupRoot).Path.TrimEnd('\')+'\'
+        $rootDrive=[IO.Path]::GetPathRoot($resolvedRoot)
+        $fixtureDrive=[IO.Path]::GetPathRoot((Resolve-Path -LiteralPath $Fixture).Path)
+        if(!$UseMockService -and $rootDrive -eq $fixtureDrive){throw 'backup_must_be_separate_volume'}
+        if(!$BackupManifest){$BackupManifest=Join-Path $resolvedRoot 'ramosolo-synthetic-528e20e30856d0cf\manifest.json'}
+        if(!(Test-Path -LiteralPath $BackupManifest -PathType Leaf)){throw 'verified_backup_manifest_required'}
+        $resolvedBackup=(Resolve-Path -LiteralPath $BackupManifest).Path
+        if(!$resolvedBackup.StartsWith($resolvedRoot,[StringComparison]::OrdinalIgnoreCase)){throw 'backup_manifest_outside_mounted_volume'}
+        if(Test-Path -LiteralPath $RunManifestPath){throw 'run_manifest_already_exists'}
+        $service=Get-StagingOperatorService -Mock:$UseMockService -MockScript $MockServiceScript -Binding $BindingManifest -Artifacts $ArtifactManifest
+        Invoke-StagingPrepare -Service $service -RunManifestPath $RunManifestPath -BackupManifest $resolvedBackup -ArtifactManifest $ArtifactManifest
+        exit 0
+    }
+    if(!$OperatorConfirmedStagingTarget){throw 'operator_approval_required_for_cleanup'}
+    if(!$RunManifestPath -or !(Test-Path -LiteralPath $RunManifestPath -PathType Leaf)){throw 'run_manifest_missing'}
+    $service=Get-StagingOperatorService -Mock:$UseMockService -MockScript $MockServiceScript -Binding $BindingManifest -Artifacts $ArtifactManifest
+    Invoke-StagingCleanup -Service $service -RunManifestPath $RunManifestPath
+    exit 0
+}
 throw 'hosted_execution_not_implemented_or_authorized'

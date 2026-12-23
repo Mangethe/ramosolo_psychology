@@ -33,7 +33,11 @@ def setup_case(tmp_path, *, fixture_bytes=FIXTURE_BYTES):
                                     f"$backupCore='{CORE.as_posix()}'").replace(
                                         '5012', str(len(fixture_bytes))).replace(
                                             '528e20e30856d0cf09f45359851a0ad552dc8a6f88b92d477366135c2e87711e', expected_sha))
-    shutil.copyfile(WORKFLOW, tmp_path / 'staging_storage_workflow.ps1')
+    workflow = WORKFLOW.read_text().replace(
+        "$script:StagingSha = '528e20e30856d0cf09f45359851a0ad552dc8a6f88b92d477366135c2e87711e'",
+        f"$script:StagingSha = '{expected_sha}'").replace(
+        '$script:StagingSize = 5012', f'$script:StagingSize = {len(fixture_bytes)}')
+    (tmp_path / 'staging_storage_workflow.ps1').write_text(workflow)
     shutil.copyfile(SERVICE_ADAPTER_PS, tmp_path / 'staging_service_adapter.ps1')
     return fixture, policy, manifest, tmp_path / 'backup-volume', expected_sha
 
@@ -110,14 +114,122 @@ def test_operator_confirmed_backup_delegates_to_core(tmp_path):
 
 
 @pytest.mark.parametrize('action,error', [
-    ('prepare', 'hosted_actions_locked_mocked_service_tests_only'),
-    ('cleanup', 'hosted_actions_locked_mocked_service_tests_only'),
+    ('prepare', 'operator_approval_required_for_prepare'),
+    ('cleanup', 'operator_approval_required_for_cleanup'),
     ('activate', 'activation_disabled'),
 ])
 def test_operator_keeps_hosted_actions_locked(tmp_path, action, error):
     result, target, _, _ = invoke(tmp_path, action)
     assert result.returncode != 0 and error in result.stderr
     assert not target.exists()
+
+
+def setup_operator_mock_case(tmp_path, *, conflict):
+    fixture, policy, artifact_manifest, backup_root, expected_sha = setup_case(tmp_path)
+    binding = tmp_path / 'protected-binding.json'
+    binding.write_text(json.dumps({'schema': 1, 'project': 'bxymcfepyqoxenysayoo', 'synthetic': True,
+        'institution_id': 11, 'patient_id': 12, 'patient_institution_id': 11,
+        'uploader_id': 13, 'uploader_institution_id': 11,
+        'operator_approval': 'approved', 'status': 'approved_for_single_document_rehearsal'}))
+    artifact_manifest.write_text(json.dumps({'files': [
+        {'path': str(policy), 'sha256': sha256(policy.read_bytes()).hexdigest()},
+        {'path': str(tmp_path / 'probe.py'), 'sha256': sha256((tmp_path / 'probe.py').read_bytes()).hexdigest()},
+        {'path': str(binding), 'sha256': sha256(binding.read_bytes()).hexdigest()},
+    ]}))
+    backup_root.mkdir(exist_ok=True)
+    backup_dir = backup_root / ('ramosolo-synthetic-' + expected_sha[:16])
+    backup_dir.mkdir()
+    (backup_dir / 'synthetic.pdf').write_bytes(fixture.read_bytes())
+    backup_manifest = backup_dir / 'manifest.json'
+    backup_manifest.write_text(json.dumps({'schema': 1, 'candidate': 'ce28d23b37c133110f65e27b1b456d52c0dbc2e5',
+        'policy_sha256': sha256(policy.read_bytes()).hexdigest(),
+        'object_key': 'quarantine/528e20e30856d0cf09f45359851a0ad5', 'size': fixture.stat().st_size,
+        'mime': 'application/pdf', 'sha256': expected_sha,
+        'encryption': 'operator-confirmed-mounted-VeraCrypt-container'}))
+    calls = tmp_path / 'mock-calls.txt'
+    mock = tmp_path / 'mock-service.ps1'
+    conflict_value = '$true' if conflict else '$false'
+    mock.write_text(f"""
+function New-StagingMockService {{
+ return {{ param($operation,$request)
+   Add-Content -LiteralPath '{calls.as_posix()}' -Value $operation
+   if($operation -eq 'InspectTarget'){{return @{{project=$request.project;dispatch_active=$false;conflicts=$(if({conflict_value}){{@('occupied')}}else{{@()}})}}}}
+   if($operation -eq 'CreateResource'){{return @{{id=([string]$request.kind+'-mock');kind=$request.kind;project=$request.project;run_id=$request.run_id;expected_state=$request.expected_state}}}}
+   throw 'unexpected_mock_operation'
+ }}
+}}
+""")
+    return fixture, policy, artifact_manifest, backup_root, backup_manifest, binding, mock, calls
+
+
+def test_operator_prepare_entrypoint_rejects_missing_approval_before_service_call(tmp_path):
+    fixture, policy, artifacts, backup_root, backup_manifest, binding, mock, calls = setup_operator_mock_case(tmp_path, conflict=False)
+    command = ['pwsh', '-NoProfile', '-File', str(tmp_path / 'operator.ps1'), '-Action', 'prepare',
+               '-Fixture', str(fixture), '-Policy', str(policy), '-ArtifactManifest', str(artifacts),
+               '-BackupRoot', str(backup_root), '-BackupManifest', str(backup_manifest),
+               '-BindingManifest', str(binding), '-RunManifestPath', str(tmp_path / 'run.json'),
+               '-UseMockService', '-MockServiceScript', str(mock)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0 and 'operator_approval_required_for_prepare' in result.stderr
+    assert not calls.exists() and not (tmp_path / 'run.json').exists()
+
+
+def test_operator_prepare_entrypoint_rejects_conflict_before_create(tmp_path):
+    fixture, policy, artifacts, backup_root, backup_manifest, binding, mock, calls = setup_operator_mock_case(tmp_path, conflict=True)
+    command = ['pwsh', '-NoProfile', '-File', str(tmp_path / 'operator.ps1'), '-Action', 'prepare',
+               '-Fixture', str(fixture), '-Policy', str(policy), '-ArtifactManifest', str(artifacts),
+               '-BackupRoot', str(backup_root), '-BackupManifest', str(backup_manifest),
+               '-BindingManifest', str(binding), '-RunManifestPath', str(tmp_path / 'run.json'),
+               '-OperatorConfirmedVeraCryptMounted', '-OperatorConfirmedStagingTarget',
+               '-OperatorConfirmedSingleDocumentRehearsal', '-UseMockService', '-MockServiceScript', str(mock)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0 and 'preexisting_or_conflicting_resource' in result.stderr
+    assert calls.read_text().splitlines() == ['InspectTarget']
+    assert 'CreateResource' not in calls.read_text()
+    assert not (tmp_path / 'run.json').exists()
+
+
+def test_operator_prepare_and_cleanup_entrypoints_use_only_mock_services(tmp_path):
+    fixture, policy, artifacts, backup_root, backup_manifest, binding, mock, calls = setup_operator_mock_case(tmp_path, conflict=False)
+    run_manifest = tmp_path / 'run.json'
+    common = ['-Fixture', str(fixture), '-Policy', str(policy), '-ArtifactManifest', str(artifacts),
+              '-BackupRoot', str(backup_root), '-BackupManifest', str(backup_manifest),
+              '-BindingManifest', str(binding), '-RunManifestPath', str(run_manifest),
+              '-UseMockService', '-MockServiceScript', str(mock)]
+    prepare = subprocess.run(['pwsh', '-NoProfile', '-File', str(tmp_path / 'operator.ps1'), '-Action', 'prepare',
+        *common, '-OperatorConfirmedVeraCryptMounted', '-OperatorConfirmedStagingTarget',
+        '-OperatorConfirmedSingleDocumentRehearsal'], capture_output=True, text=True, timeout=20)
+    assert prepare.returncode == 0, prepare.stderr
+    manifest = json.loads(run_manifest.read_text())
+    assert manifest['status'] == 'prepared'
+    assert [row['kind'] for row in manifest['resources']] == ['bucket', 'object', 'document', 'job', 'worker']
+
+    cleanup_mock = tmp_path / 'cleanup-mock.ps1'
+    cleanup_mock.write_text(f"""
+function New-StagingMockService {{
+ return {{ param($operation,$request)
+   Add-Content -LiteralPath '{calls.as_posix()}' -Value $operation
+   if($operation -eq 'InspectTarget'){{return @{{project=$request.project;dispatch_active=$false;conflicts=@()}}}}
+   if($operation -eq 'InspectResource'){{
+     $m=Get-Content -LiteralPath '{run_manifest.as_posix()}' -Raw|ConvertFrom-Json
+     $x=@($m.resources|Where-Object{{$_.kind -eq $request.kind -and $_.id -eq $request.id}})[0]
+     if(!$x){{throw 'mock_unowned_resource'}}
+     return @{{id=$x.id;kind=$x.kind;project=$m.project;run_id=$m.run_id;expected_state=$x.expected_state;absent=$false;empty=$true}}
+   }}
+   if($operation -eq 'DeleteObjectBytes'){{return @{{deleted=$true;api='storage'}}}}
+   if($operation -eq 'DeleteResource'){{return @{{deleted=$true}}}}
+   throw 'unexpected_mock_operation'
+ }}
+}}
+""")
+    cleanup = subprocess.run(['pwsh', '-NoProfile', '-File', str(tmp_path / 'operator.ps1'), '-Action', 'cleanup',
+        '-Fixture', str(fixture), '-Policy', str(policy), '-ArtifactManifest', str(artifacts),
+        '-BindingManifest', str(binding), '-RunManifestPath', str(run_manifest), '-OperatorConfirmedStagingTarget',
+        '-UseMockService', '-MockServiceScript', str(cleanup_mock)], capture_output=True, text=True, timeout=20)
+    assert cleanup.returncode == 0, cleanup.stderr
+    manifest = json.loads(run_manifest.read_text())
+    assert manifest['status'] == 'cleaned'
+    assert all(row['status'] == 'deleted' for row in manifest['resources'])
 
 
 def test_storage_owner_credential_provider_uses_exact_target_and_validates_type(tmp_path):
