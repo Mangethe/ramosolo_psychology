@@ -1,13 +1,7 @@
 function ConvertTo-StagingCredentialText {
     param([Parameter(Mandatory)]$Credential)
-    if($Credential -is [Security.SecureString]){
-        $ptr=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($Credential)
-        try{return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)}
-        finally{[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)}
-    }
-    if($Credential -is [Management.Automation.PSCredential]){return $Credential.GetNetworkCredential().Password}
     if($Credential -is [string] -and $Credential.Length -gt 0){return $Credential}
-    throw 'protected_credential_unavailable'
+    throw 'protected_credential_return_type_mismatch'
 }
 
 function Get-StagingOwnerStorageCredential {
@@ -17,7 +11,7 @@ function Get-StagingOwnerStorageCredential {
         try{$value=& $CredentialReader $target}catch{throw 'protected_owner_storage_key_unavailable'}
     }else{
         if(-not ('RamosoloStorageCredentialManager' -as [type])){
-            Add-Type -TypeDefinition @'
+            $null=Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class RamosoloStorageCredentialManager {
@@ -62,7 +56,11 @@ function New-StagingProductionService {
     $artifacts=$ArtifactManifest
     return {
         param($Operation,$Request)
-        try{$credential=& $provider}catch{throw 'protected_owner_provider_failed'}
+        try{$credentialOutputs=@(& $provider)}catch{throw 'protected_owner_provider_failed'}
+        if($credentialOutputs.Count -ne 1){$credentialOutputs=$null;throw 'protected_owner_credential_output_count_mismatch'}
+        $credential=$credentialOutputs[0]
+        $credentialOutputs=$null
+        if($null -eq $credential){throw 'protected_owner_credential_return_type_mismatch'}
         try{$key=ConvertTo-StagingCredentialText -Credential $credential}catch{$credential=$null;throw 'protected_owner_credential_return_type_mismatch'}
         $credential=$null
         if(!$key.StartsWith('sb_secret_', [StringComparison]::Ordinal) -or $key.Length -le 10){$key=$null;throw 'owner_storage_key_type_mismatch'}

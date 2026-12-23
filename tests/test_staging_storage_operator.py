@@ -277,6 +277,47 @@ function New-StagingMockService {{
         'credential_in_args': False, 'credential_in_environment': False, 'project': 'bxymcfepyqoxenysayoo',
     }
     assert 'sb_secret_test' not in result.stdout + result.stderr
+    assert 'sb_secret_test' not in report.read_text()
+
+
+@pytest.mark.parametrize(('shape', 'category'), [
+    ('null', 'protected_owner_credential_return_type_mismatch'),
+    ('multiple', 'protected_owner_credential_output_count_mismatch'),
+    ('dictionary', 'protected_owner_credential_return_type_mismatch'),
+    ('custom_object', 'protected_owner_credential_return_type_mismatch'),
+])
+def test_operator_entrypoint_rejects_noncontract_credential_shapes_without_leaking(tmp_path, shape, category):
+    fixture, policy, artifacts, backup_root, backup_manifest, binding, _, _ = setup_operator_mock_case(tmp_path, conflict=False)
+    bridge = tmp_path / 'reject_bridge.py'
+    bridge.write_text("import sys; sys.stdin.read(); print('bridge_reached')\n")
+    provider_body = {
+        'null': '$null',
+        'multiple': "'sb_secret_test'; 'incidental-output-sentinel'",
+        'dictionary': "@{api_key='sb_secret_test'; unexpected='synthetic-field'}",
+        'custom_object': "[pscustomobject]@{api_key='sb_secret_test'; unexpected='synthetic-field'}",
+    }[shape]
+    mock = tmp_path / 'shape_factory.ps1'
+    mock.write_text(f"""
+function New-StagingMockService {{
+  $provider = {{ {provider_body} }}
+  New-StagingProductionService -ProtectedOwnerCredentialProvider $provider -BindingManifest '{binding.as_posix()}' -ArtifactManifest '{artifacts.as_posix()}' -BridgeScriptPath '{bridge.as_posix()}'
+}}
+""")
+    run_manifest = tmp_path / 'shape-run.json'
+    command = ['pwsh', '-NoProfile', '-File', str(tmp_path / 'operator.ps1'), '-Action', 'prepare',
+               '-Fixture', str(fixture), '-Policy', str(policy), '-ArtifactManifest', str(artifacts),
+               '-BackupRoot', str(backup_root), '-BackupManifest', str(backup_manifest),
+               '-BindingManifest', str(binding), '-RunManifestPath', str(run_manifest),
+               '-OperatorConfirmedVeraCryptMounted', '-OperatorConfirmedStagingTarget',
+               '-OperatorConfirmedSingleDocumentRehearsal', '-UseMockService', '-MockServiceScript', str(mock)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    assert result.returncode != 0
+    assert category in result.stderr
+    assert 'sb_secret_test' not in result.stdout + result.stderr
+    assert 'incidental-output-sentinel' not in result.stdout + result.stderr
+    assert 'synthetic-field' not in result.stdout + result.stderr
+    assert 'bridge_reached' not in result.stdout + result.stderr
+    assert not run_manifest.exists()
 
 
 def test_storage_owner_credential_provider_uses_exact_target_and_validates_type(tmp_path):
