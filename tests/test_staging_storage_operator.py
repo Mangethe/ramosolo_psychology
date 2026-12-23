@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'verification/staging_storage_operator.ps1'
 CORE = ROOT / 'verification/staging_backup_core.ps1'
 WORKFLOW = ROOT / 'verification/staging_storage_workflow.ps1'
+SERVICE_ADAPTER_PS = ROOT / 'verification/staging_service_adapter.ps1'
 FIXTURE_BYTES = b'%PDF-' + b'x' * 5000 + b'%%EOF'
 
 
@@ -33,6 +34,7 @@ def setup_case(tmp_path, *, fixture_bytes=FIXTURE_BYTES):
                                         '5012', str(len(fixture_bytes))).replace(
                                             '528e20e30856d0cf09f45359851a0ad552dc8a6f88b92d477366135c2e87711e', expected_sha))
     shutil.copyfile(WORKFLOW, tmp_path / 'staging_storage_workflow.ps1')
+    shutil.copyfile(SERVICE_ADAPTER_PS, tmp_path / 'staging_service_adapter.ps1')
     return fixture, policy, manifest, tmp_path / 'backup-volume', expected_sha
 
 
@@ -95,6 +97,7 @@ def test_operator_confirmed_backup_delegates_to_core(tmp_path):
     script = script.replace("if($drive -eq [IO.Path]::GetPathRoot((Resolve-Path -LiteralPath $Fixture).Path)) { throw 'backup_must_be_separate_volume' }", "if($false) { throw 'backup_must_be_separate_volume' }")
     shutil.copyfile(CORE, tmp_path / 'staging_backup_core.ps1')
     shutil.copyfile(WORKFLOW, tmp_path / 'staging_storage_workflow.ps1')
+    shutil.copyfile(SERVICE_ADAPTER_PS, tmp_path / 'staging_service_adapter.ps1')
     local.write_text(script)
     result = subprocess.run(['pwsh', '-NoProfile', '-File', str(local), '-Action', 'backup',
         '-Fixture', str(fixture), '-Policy', str(policy), '-ArtifactManifest', str(manifest),

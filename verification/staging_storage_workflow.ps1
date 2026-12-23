@@ -53,6 +53,14 @@ function Invoke-StagingService {
     return $result[0]
 }
 
+function Test-StagingStateIncludes {
+    param([Parameter(Mandatory)]$Expected,[Parameter(Mandatory)]$Actual)
+    foreach($name in $Expected.Keys){
+        if(!$Actual.Contains($name) -or (ConvertTo-Json -Compress -Depth 8 $Actual[$name]) -ne (ConvertTo-Json -Compress -Depth 8 $Expected[$name])){return $false}
+    }
+    return $true
+}
+
 function Assert-StagingVerifiedInputs {
     param([Parameter(Mandatory)][string]$BackupManifest,[Parameter(Mandatory)][string]$ArtifactManifest)
     if(!(Test-Path -LiteralPath $BackupManifest -PathType Leaf)){throw 'verified_backup_manifest_required'}
@@ -98,8 +106,8 @@ function Invoke-StagingPrepare {
             Save-StagingRunManifest -Path $RunManifestPath -Manifest $manifest
             throw 'prepare_resource_creation_failed_without_mutation'
         }
-        if(!$created.id -or $created.project -ne $script:StagingProject -or $created.run_id -ne $runId -or $created.kind -ne $resource.kind -or (ConvertTo-Json -Compress -Depth 8 $created.expected_state) -ne (ConvertTo-Json -Compress -Depth 8 $resource.expected_state)){throw 'service_created_resource_identity_mismatch'}
-        $manifest.resources+=,[ordered]@{kind=$resource.kind;id=[string]$created.id;run_id=$runId;expected_state=$resource.expected_state;status='created'}
+        if(!$created.id -or $created.project -ne $script:StagingProject -or $created.run_id -ne $runId -or $created.kind -ne $resource.kind -or !(Test-StagingStateIncludes -Expected $resource.expected_state -Actual $created.expected_state)){throw 'service_created_resource_identity_mismatch'}
+        $manifest.resources+=,[ordered]@{kind=$resource.kind;id=[string]$created.id;run_id=$runId;expected_state=$created.expected_state;status='created'}
         $manifest.pending_kind=$null
         Save-StagingRunManifest -Path $RunManifestPath -Manifest $manifest
     }
@@ -132,7 +140,7 @@ function Invoke-StagingCleanup {
             if($kind -eq 'bucket' -and !$verify.empty){throw 'created_bucket_not_empty'}
             $resource.status='deleting';Save-StagingRunManifest -Path $RunManifestPath -Manifest $manifest
             if($kind -eq 'object'){$null=Invoke-StagingService $Service 'DeleteObjectBytes' ([ordered]@{project=$script:StagingProject;run_id=$manifest.run_id;bucket=$script:StagingBucket;id=$resource.id;key=$script:StagingObject;api='storage'})}
-            else{$null=Invoke-StagingService $Service 'DeleteResource' ([ordered]@{project=$script:StagingProject;run_id=$manifest.run_id;kind=$resource.kind;id=$resource.id;empty_only=($kind -eq 'bucket')})}
+            else{$null=Invoke-StagingService $Service 'DeleteResource' ([ordered]@{project=$script:StagingProject;run_id=$manifest.run_id;kind=$resource.kind;id=$resource.id;expected_state=$resource.expected_state;empty_only=($kind -eq 'bucket')})}
             $resource.status='deleted';Save-StagingRunManifest -Path $RunManifestPath -Manifest $manifest
         }
     }

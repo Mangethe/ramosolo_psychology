@@ -13,6 +13,9 @@ if(!(Test-Path -LiteralPath $backupCore -PathType Leaf)){throw 'backup_core_miss
 $workflowCore=Join-Path $PSScriptRoot 'staging_storage_workflow.ps1'
 if(!(Test-Path -LiteralPath $workflowCore -PathType Leaf)){throw 'storage_workflow_core_missing'}
 . $workflowCore
+$serviceAdapter=Join-Path $PSScriptRoot 'staging_service_adapter.ps1'
+if(!(Test-Path -LiteralPath $serviceAdapter -PathType Leaf)){throw 'storage_service_adapter_missing'}
+. $serviceAdapter
 $bucket='ramosolo-scan-synthetic'; $project='bxymcfepyqoxenysayoo'
 $size=5012; $sha='528e20e30856d0cf09f45359851a0ad552dc8a6f88b92d477366135c2e87711e'
 function Get-VerifiedLocalInputs {
