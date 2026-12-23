@@ -67,7 +67,8 @@ if($Action -in @('prepare','cleanup')){
     if($Action -eq 'prepare'){
         if(!$OperatorConfirmedVeraCryptMounted -or !$OperatorConfirmedStagingTarget -or !$OperatorConfirmedSingleDocumentRehearsal){throw 'operator_approval_required_for_prepare'}
         if(!$BackupRoot -or !(Test-Path -LiteralPath $BackupRoot -PathType Container)){throw 'mounted_protected_backup_volume_required'}
-        $resolvedRoot=(Resolve-Path -LiteralPath $BackupRoot).Path.TrimEnd('\')+'\'
+        $resolvedRoot=(Resolve-Path -LiteralPath $BackupRoot).Path
+        if(!$resolvedRoot.EndsWith([string][IO.Path]::DirectorySeparatorChar) -and !$resolvedRoot.EndsWith([string][IO.Path]::AltDirectorySeparatorChar)){$resolvedRoot+=[IO.Path]::DirectorySeparatorChar}
         $rootDrive=[IO.Path]::GetPathRoot($resolvedRoot)
         $fixtureDrive=[IO.Path]::GetPathRoot((Resolve-Path -LiteralPath $Fixture).Path)
         if(!$UseMockService -and $rootDrive -eq $fixtureDrive){throw 'backup_must_be_separate_volume'}
