@@ -280,6 +280,70 @@ function New-StagingMockService {{
     assert 'sb_secret_test' not in report.read_text()
 
 
+def test_operator_direct_production_scope_converts_string_and_reaches_mock_bridge(tmp_path):
+    fixture, policy, artifacts, backup_root, backup_manifest, binding, _, _ = setup_operator_mock_case(tmp_path, conflict=False)
+    operator = tmp_path / 'operator.ps1'
+    source = operator.read_text()
+    adapter = tmp_path / 'staging_service_adapter.ps1'
+    adapter_source = adapter.read_text()
+    shape_report = tmp_path / 'direct_scope_shape.json'
+    shape_anchor = '$credential=$credentialOutputs[0]'
+    shape_probe = f"""$credential=$credentialOutputs[0]
+        $base=$credential.PSObject.BaseObject
+        $shape=[ordered]@{{clr_type=$credential.GetType().FullName;base_clr_type=$base.GetType().FullName;is_string=($credential -is [string]);base_is_string=($base -is [string]);expected_provider_invoked=[object]::ReferenceEquals($provider,$ProtectedOwnerCredentialProvider)}}
+        [IO.File]::WriteAllText('{shape_report.as_posix()}',($shape|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))"""
+    assert shape_anchor in adapter_source
+    adapter.write_text(adapter_source.replace(shape_anchor, shape_probe, 1))
+    old = 'return New-StagingProductionService -BindingManifest $Binding -ArtifactManifest $Artifacts'
+    bridge = tmp_path / 'direct_scope_bridge.py'
+    report = tmp_path / 'direct_scope_report.json'
+    bridge.write_text(f"""
+import json, os, sys
+envelope=json.loads(sys.stdin.readline())
+key=envelope.pop('storage_key')
+with open({str(report)!r}, 'w', encoding='utf-8') as stream:
+    json.dump({{'operation':envelope['operation'], 'credential_type':'string' if type(key) is str else 'mismatch',
+               'credential_in_args':key in sys.argv, 'credential_in_environment':any(key in value for value in os.environ.values()),
+               'project':envelope['request']['project']}}, stream)
+print(json.dumps({{'ok':True,'result':{{'project':envelope['request']['project'],'dispatch_active':False,'conflicts':['diagnostic_mock_conflict']}}}},separators=(',',':')))
+""")
+    replacement = (
+        "return New-StagingProductionService -ProtectedOwnerCredentialProvider "
+        "{ Get-StagingOwnerStorageCredential -CredentialReader { param($target) "
+        "if($target -cne 'Ramosolo/staging/bxymcfepyqoxenysayoo/storage-owner'){throw 'target_mismatch'}; "
+        "'sb_secret_test' } } -BindingManifest $Binding -ArtifactManifest $Artifacts "
+        f"-BridgeScriptPath '{bridge.as_posix()}'"
+    )
+    assert old in source
+    source = source.replace(old, replacement)
+    volume_guard = "if(!$UseMockService -and $rootDrive -eq $fixtureDrive){throw 'backup_must_be_separate_volume'}"
+    assert volume_guard in source
+    # The test uses a synthetic backup on the fixture's temp volume; keep the
+    # production guard in the checkout and bypass only this precondition here.
+    operator.write_text(source.replace(volume_guard, "if($false){throw 'backup_must_be_separate_volume'}"))
+    run_manifest = tmp_path / 'direct-scope-run.json'
+    command = ['pwsh', '-NoProfile', '-File', str(operator), '-Action', 'prepare',
+               '-Fixture', str(fixture), '-Policy', str(policy), '-ArtifactManifest', str(artifacts),
+               '-BackupRoot', str(backup_root), '-BackupManifest', str(backup_manifest),
+               '-BindingManifest', str(binding), '-RunManifestPath', str(run_manifest),
+               '-OperatorConfirmedVeraCryptMounted', '-OperatorConfirmedStagingTarget',
+               '-OperatorConfirmedSingleDocumentRehearsal']
+    result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    shape = json.loads(shape_report.read_text())
+    assert shape == {
+        'clr_type': 'System.String', 'base_clr_type': 'System.String', 'is_string': True,
+        'base_is_string': True, 'expected_provider_invoked': True,
+    }
+    assert result.returncode != 0 and 'preexisting_or_conflicting_resource' in result.stderr
+    assert 'protected_owner_credential_return_type_mismatch' not in result.stderr
+    assert 'sb_secret_test' not in result.stdout + result.stderr
+    assert json.loads(report.read_text()) == {
+        'operation': 'InspectTarget', 'credential_type': 'string', 'credential_in_args': False,
+        'credential_in_environment': False, 'project': 'bxymcfepyqoxenysayoo',
+    }
+    assert not run_manifest.exists()
+
+
 @pytest.mark.parametrize(('shape', 'category'), [
     ('null', 'protected_owner_credential_return_type_mismatch'),
     ('multiple', 'protected_owner_credential_output_count_mismatch'),

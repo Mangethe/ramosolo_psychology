@@ -1,9 +1,3 @@
-function ConvertTo-StagingCredentialText {
-    param([Parameter(Mandatory)]$Credential)
-    if($Credential -is [string] -and $Credential.Length -gt 0){return $Credential}
-    throw 'protected_credential_return_type_mismatch'
-}
-
 function Get-StagingOwnerStorageCredential {
     param([scriptblock]$CredentialReader)
     $target='Ramosolo/staging/bxymcfepyqoxenysayoo/storage-owner'
@@ -60,8 +54,8 @@ function New-StagingProductionService {
         if($credentialOutputs.Count -ne 1){$credentialOutputs=$null;throw 'protected_owner_credential_output_count_mismatch'}
         $credential=$credentialOutputs[0]
         $credentialOutputs=$null
-        if($null -eq $credential){throw 'protected_owner_credential_return_type_mismatch'}
-        try{$key=ConvertTo-StagingCredentialText -Credential $credential}catch{$credential=$null;throw 'protected_owner_credential_return_type_mismatch'}
+        if($null -eq $credential -or $credential -isnot [string] -or [string]::IsNullOrEmpty($credential)){$credential=$null;throw 'protected_owner_credential_return_type_mismatch'}
+        $key=$credential
         $credential=$null
         if(!$key.StartsWith('sb_secret_', [StringComparison]::Ordinal) -or $key.Length -le 10){$key=$null;throw 'owner_storage_key_type_mismatch'}
         $envelope=[ordered]@{operation=$Operation;request=$Request;binding_manifest=$binding;artifact_manifest=$artifacts;storage_key=$key}
